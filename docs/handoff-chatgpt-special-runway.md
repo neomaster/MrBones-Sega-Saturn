@@ -315,3 +315,10 @@ As duas suítes excluíram `test_movie_audio`. `test_static_imports` também pas
 - `host_audio.c` removeu todas as chamadas globais a `waveOutSetVolume`, aplicando volume e fade-out em software por stream (`CD-DA`, `FMV` segmentado em 1.024 quadros e `SFX`), enquanto `snd1_ton_layer` / `mix_layer` incorporaram `AR/D1R/D2R/DL/RR/TL` do SCSP com cauda de release pós-`gate`.
 - `duck_avi.c` corrigiu a leitura de `nChannels` (`+2` em `WAVEFORMATEX`) no parser `strf`.
 - Executável estático atualizado em `build-chatgpt/release-static/mrbones.exe` (`1.543.168` B, SHA-256 `a050ba47a121c2143b6107b59752bf32ab14f5615e056c61ed05a896363b6065`), Debug `58/58` e Release `/MT` `60/60` com zero avisos sob `MB_MUTE=1`.
+
+## 2026-11-29 — Síntese SCSP 44,1 kHz 16-bit estéreo, streamer `SEQ` de BGM e calibração FMV
+
+- O renderizador SCSP passou a operar nativamente em `44.100 Hz` estéreo de 16 bits (`runway_sfx_dispatch_frame_s16` / `host_audio_play_pcm16_sfx`), com interpolação cúbica Catmull-Rom, `DISDL`/`DIPAN`, `LFO` (`PLFO` + `ALFO`), `SSCTL`, MIDI `CC7`/`CC10`/`pitch-bend`, loops em notas `SoundEvent` e soft-clip racional $C^1$.
+- `SoundEvent(0x01)` agora governa o BGM de estágio entre o streamer polifônico `SEQ` de 24 vozes (`RUNWAY`, `VALLEY`, `BAT1–3`, `LOGS`, `BIGBNS` com trocas `0x2f/0x30/0x31`, `RIDE`, `ICE1–2`, `MOAT`, `STAING`) e as faixas CD-DA reais de cada disco; ações de `sfx_flags` priorizam `SoundEvent`s reais (`0x02`/`0x03`, `0x0c`, `0x17`, `0x23`, `0x13`).
+- `movie_thread` preserva os canais estéreo originais dos AVIs mesmo com `STEREO: OFF` e aplica calibração de `-1,85 dB`.
+- Adicionados `config_ensure_user_dir()`, busca de assets até 4 níveis acima do executável e suporte POSIX (`ucontext_t`, `-lm`, `strcasecmp`). Executável estático atualizado (`1.557.504` B, SHA-256 `0081579962320f28fe838dfcf222264d292cfc141c81a9a1da62db2eea2b2ba6`).

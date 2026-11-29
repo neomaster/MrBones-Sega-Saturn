@@ -100,18 +100,42 @@ int main(void) {
         CHECK(events.n == 1u && sfx.event_hits[0x0cu] == 3u &&
               sfx.event_hits[0x23u] == 1u);
 
-        /* Unified frame+flags dispatch: unemitted flags play via .TON without duplicating emitted 0x0c. */
+        /* Unified frame+flags dispatch: unemitted WALK/LAND resolve to authentic 05SND1 SoundEvents (0x02, 0x13) in one mixed batch without duplicating emitted 0x0c. */
         play_log combined = {0};
         runway_sfx_frame cframe;
         runway_sfx_begin_frame(&cframe);
         runway_sfx_emit(0x0cu);
         runway_sfx_end_frame();
+        unsigned hits_02_before = sfx.event_hits[0x02u];
+        unsigned hits_13_before = sfx.event_hits[0x13u];
         CHECK(runway_sfx_dispatch_frame(&sfx, &cframe,
                                         RUNWAY_SFX_FLAG_TALL | RUNWAY_SFX_FLAG_WALK | RUNWAY_SFX_FLAG_LAND,
-                                        play_cb, &combined) >= 2u);
-        CHECK(combined.n == 3u);
-        CHECK(combined.lens[1] == sfx.live_samples[RUNWAY_SFX_WALK].length);
-        CHECK(combined.lens[2] == sfx.live_samples[RUNWAY_SFX_LAND].length);
+                                        play_cb, &combined) == 1u);
+        CHECK(combined.n == 1u && combined.lens[0] > 100u);
+        CHECK(sfx.event_hits[0x02u] == hits_02_before + 1u);
+        CHECK(sfx.event_hits[0x13u] == hits_13_before + 1u);
+
+        /* 44.1 kHz 16-bit stereo SCSP render + RUNWAY SEQ BGM verification. */
+        const int16_t *s16 = NULL;
+        size_t s16_frames = 0;
+        CHECK(runway_sfx_event_pcm16(&sfx, 0x21u, &s16, &s16_frames) == 0);
+        CHECK(s16 != NULL && s16_frames > 4000u);
+        CHECK(runway_sfx_event_pcm16(&sfx, 0x18u, &s16, &s16_frames) == 0);
+        CHECK(s16 != NULL && s16_frames > 4000u);
+        CHECK(sfx.bgm_is_seq == 1 && sfx.bgm_seq_bank == 2u && sfx.bgm_seq_song == 0u);
+        {
+            runway_sfx_bgm bgm;
+            int16_t bgm_buf[2048 * 2];
+            int peak = 0;
+            CHECK(runway_sfx_bgm_init(&bgm, sfx.blob, sfx.blob_size) == 0);
+            CHECK(runway_sfx_bgm_select(&bgm, sfx.bgm_seq_bank, sfx.bgm_seq_song, sfx.bgm_seq_vol) == 0);
+            runway_sfx_bgm_render(&bgm, bgm_buf, 2048u);
+            for (unsigned k = 0; k < 4096u; ++k) {
+                int m = bgm_buf[k] < 0 ? -bgm_buf[k] : bgm_buf[k];
+                if (m > peak) peak = m;
+            }
+            CHECK(peak > 100);
+        }
     }
 
     {
@@ -128,9 +152,23 @@ int main(void) {
     {
         runway_sfx mauso_sfx, drum_sfx;
         CHECK(runway_sfx_load_dir(&mauso_sfx, &cd, "/05MAUSO") == 0);
+        CHECK(!mauso_sfx.bgm_is_seq && mauso_sfx.bgm_cdda_track == 6);
         CHECK(mauso_sfx.live_samples[RUNWAY_SFX_WALK].pcm != NULL &&
               mauso_sfx.live_samples[RUNWAY_SFX_WALK].length >= 180u);
         runway_sfx_free(&mauso_sfx);
+        {
+            runway_sfx bb_sfx;
+            runway_sfx_bgm bb_bgm;
+            CHECK(runway_sfx_load_dir(&bb_sfx, &cd, "/16BIGBNS") == 0);
+            CHECK(bb_sfx.bgm_is_seq == 1 && bb_sfx.bgm_seq_bank == 2u && bb_sfx.bgm_seq_song == 0u);
+            CHECK(runway_sfx_bgm_init(&bb_bgm, bb_sfx.blob, bb_sfx.blob_size) == 0);
+            CHECK(runway_sfx_bgm_select(&bb_bgm, 2u, 0u, 127u) == 0);
+            runway_sfx_bgm_handle_event(&bb_bgm, 0x2fu);
+            CHECK(bb_bgm.song == 1u && bb_bgm.sub_active == 1);
+            runway_sfx_bgm_handle_event(&bb_bgm, 0x31u);
+            CHECK(bb_bgm.song == 0u && bb_bgm.sub_active == 0);
+            runway_sfx_free(&bb_sfx);
+        }
         CHECK(runway_sfx_load_dir(&drum_sfx, &cd, "/14DRUM") == 0);
         CHECK(drum_sfx.live_samples[RUNWAY_SFX_WALK].pcm != NULL &&
               drum_sfx.live_samples[RUNWAY_SFX_WALK].length >= 180u);

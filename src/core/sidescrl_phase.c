@@ -1051,7 +1051,13 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
     phase->camera_x = START_X;
     phase->finish_x = FINISH_X;
     phase->state = SIDESCRL_ST_STAND;
-    phase->audio_track = 3;
+    if (!strcmp(phase->stage_name, "MAUSO")) phase->audio_track = 6;
+    else if (!strcmp(phase->stage_name, "GLASS")) phase->audio_track = 4;
+    else if (!strcmp(phase->stage_name, "VORTEX")) phase->audio_track = 8;
+    else if (!strcmp(phase->stage_name, "VILLAGE")) phase->audio_track = 9;
+    else if (!strcmp(phase->stage_name, "SHADOW")) phase->audio_track = 7;
+    else if (!strcmp(phase->stage_name, "LAFF")) phase->audio_track = 11;
+    else phase->audio_track = 3;
     runway_skel_init(&phase->skel);
     /* §24: poofs on all sidescrl; denser on BAT*. */
     stage_enemies_init_sidescrl(&phase->enemies, phase->stage_name,

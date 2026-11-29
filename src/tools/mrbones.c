@@ -81,9 +81,11 @@ static void store_host_options(const menu_phase *menu, unsigned volume) {
     g_opt_music = !!menu->music_on;
     g_opt_stereo = !!menu->stereo_on;
     g_opt_volume = volume;
-    if (g_config_path[0] &&
-        config_save_options(g_config_path, g_opt_music, g_opt_stereo, g_opt_volume))
-        fprintf(stderr, "options not saved: cannot write %s\n", g_config_path);
+    if (g_config_path[0]) {
+        config_ensure_user_dir();
+        if (config_save_options(g_config_path, g_opt_music, g_opt_stereo, g_opt_volume))
+            fprintf(stderr, "options not saved: cannot write %s\n", g_config_path);
+    }
 }
 static unsigned g_menu_volume = 15;
 static ULONGLONG g_menu_music_after;
@@ -155,15 +157,23 @@ static unsigned effective_upscale_scale(void) {
     return mb_upscale_mode_factor(g_upscale_mode);
 }
 
+static char *last_path_sep(char *s) {
+    char *bs = strrchr(s, '\\');
+    char *fs = strrchr(s, '/');
+    if (!bs) return fs;
+    if (!fs) return bs;
+    return bs > fs ? bs : fs;
+}
+
 static int find_bundled_entry(char *out, size_t size, const char *relative,
                               int want_dir) {
     char dir[MB_PATH_MAX], *slash;
     DWORD len = GetModuleFileNameA(NULL, dir, (DWORD)sizeof dir);
     if (!len || len >= sizeof dir) return -1;
-    slash = strrchr(dir, '\\');
+    slash = last_path_sep(dir);
     if (!slash) return -1;
     *slash = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 4; i++) {
         int n = snprintf(out, size, "%s\\%s", dir, relative);
         DWORD attrs;
         if (n < 0 || (size_t)n >= size) return -1;
@@ -171,7 +181,7 @@ static int find_bundled_entry(char *out, size_t size, const char *relative,
         if (attrs != INVALID_FILE_ATTRIBUTES &&
             (((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) == (want_dir != 0)))
             return 0;
-        slash = strrchr(dir, '\\');
+        slash = last_path_sep(dir);
         if (!slash) break;
         *slash = 0;
     }
@@ -196,9 +206,10 @@ static uint8_t g_credits_rgba[320 * 224 * 4];
 static unsigned g_credits_frames;
 static char g_credits_status[160];
 
-static void host_play_pcm(void *user, const int8_t *pcm, size_t length, unsigned rate) {
+static void host_play_pcm_s16(void *user, const int16_t *stereo_pcm,
+                              size_t frames, unsigned rate) {
     (void)user;
-    host_audio_play_pcm8(pcm, length, rate);
+    host_audio_play_pcm16_sfx(stereo_pcm, frames, rate);
 }
 
 static int stage_is_native_live(const stage_runner *s) {
@@ -263,10 +274,17 @@ static unsigned current_stage_sfx_flags(void) {
 
 static void maybe_play_sfx(void) {
     maybe_start_movie_audio();
-    if (g_sfx_ok)
-        (void)runway_sfx_dispatch_frame(&g_sfx, &g_sfx_frame,
-                                        current_stage_sfx_flags(),
-                                        host_play_pcm, NULL);
+    if (g_sfx_ok) {
+        if (g_audio) {
+            for (unsigned i = 0; i < g_sfx_frame.count; ++i) {
+                if (g_sfx_frame.commands[i].kind == 0u)
+                    host_audio_bgm_event(g_audio, g_sfx_frame.commands[i].bank);
+            }
+        }
+        (void)runway_sfx_dispatch_frame_s16(&g_sfx, &g_sfx_frame,
+                                            current_stage_sfx_flags(),
+                                            host_play_pcm_s16, NULL);
+    }
     g_sfx_frame.count = 0;
 }
 
@@ -288,13 +306,18 @@ static void restart_stage_audio(void) {
     host_audio_stop(g_audio);
     g_audio = NULL;
     if (!g_opt_music) return;
-    /* Skip CD-DA only while an ending/present movie is actually playing.
+    /* Skip BGM only while an ending/present movie is actually playing.
      * Deferred FINALE (!movie_ok) still has pcm_samples armed — keep arena BGM. */
     if (g_stage && g_stage->special_live &&
         g_stage->special.mode == SPECIAL_MODE_PRESENT &&
         g_stage->special.movie_ok &&
         g_stage->special.movie.pcm_samples) return;
-    track = stage_audio_track(g_stage);
+    if (g_sfx_ok && g_sfx.bgm_is_seq) {
+        g_audio = host_audio_start_seq_bgm(&g_sfx);
+        if (g_audio) return;
+    }
+    track = (g_sfx_ok && g_sfx.bgm_cdda_track >= 2)
+          ? g_sfx.bgm_cdda_track : stage_audio_track(g_stage);
     if (track >= 2)
         g_audio = host_audio_start_cdda(g_cd, track);
 }

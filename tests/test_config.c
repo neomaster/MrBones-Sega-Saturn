@@ -3,6 +3,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+static int mb_putenv_compat(const char *kv) {
+    const char *eq = strchr(kv, '=');
+    if (!eq) return -1;
+    char key[128];
+    size_t klen = (size_t)(eq - kv);
+    if (klen >= sizeof key) return -1;
+    memcpy(key, kv, klen);
+    key[klen] = '\0';
+    return eq[1] ? setenv(key, eq + 1, 1) : unsetenv(key);
+}
+#define _putenv mb_putenv_compat
+#endif
+
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 int main(void) {
@@ -113,6 +127,12 @@ int main(void) {
 
     remove(ini);
     remove("test_config_out.ini");
+    {
+        _putenv("LOCALAPPDATA=test_localappdata_tmp");
+        config_ensure_user_dir();
+        CHECK(config_save_options("test_localappdata_tmp\\MrBonesPort\\mrbones.ini", 1, 1, 7) == 0);
+        remove("test_localappdata_tmp\\MrBonesPort\\mrbones.ini");
+    }
     printf("config: all checks pass\n");
     return 0;
 }

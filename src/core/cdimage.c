@@ -7,8 +7,10 @@
 #define seek64(f, o) _fseeki64((f), (__int64)(o), SEEK_SET)
 #define tell64(f) ((uint64_t)_ftelli64(f))
 #else
+#include <strings.h>
 #define seek64(f, o) fseeko((f), (off_t)(o), SEEK_SET)
 #define tell64(f) ((uint64_t)ftello(f))
+#define _stricmp strcasecmp
 #endif
 
 static void seterr(char *err, size_t n, const char *fmt, const char *a) {

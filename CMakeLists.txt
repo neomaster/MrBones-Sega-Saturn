@@ -87,6 +87,9 @@ add_library(mbcore STATIC
     src/platform/config.c
     src/platform/host_input.c)
 target_include_directories(mbcore PUBLIC src)
+if (UNIX)
+    target_link_libraries(mbcore PUBLIC m)
+endif()
 
 set(MB_FFMPEG_ROOT "" CACHE PATH "Static FFmpeg installation")
 set(MB_FFMPEG_SOURCE "${CMAKE_SOURCE_DIR}/build-static/ffmpeg-7.1.1" CACHE PATH "Configured FFmpeg 7.1.1 source tree")

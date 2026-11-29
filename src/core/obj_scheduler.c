@@ -4,6 +4,13 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__linux__) || defined(__unix__) || defined(__APPLE__)
+#define MB_HAVE_UCONTEXT 1
+#include <ucontext.h>
+typedef struct {
+    ucontext_t ctx;
+    uint8_t stack[65536];
+} mb_posix_fiber;
 #endif
 
 static mb_object *alive_next(mb_scheduler *s, size_t from) {
@@ -24,12 +31,37 @@ static void WINAPI fiber_entry(void *param) {
     mb_object *self = (mb_object *)param;
     if (self && self->brain) self->brain(self);
     self->alive = 0;
-    /* Return control to whatever is current; prefer main if stopping. */
     mb_object *next = alive_next(self->sched, self->sched->current);
     if (next && next->fiber)
         SwitchToFiber(next->fiber);
     else if (self->sched->main_fiber)
         SwitchToFiber(self->sched->main_fiber);
+}
+#elif defined(MB_HAVE_UCONTEXT)
+static void posix_fiber_entry(uint32_t hi, uint32_t lo) {
+    uintptr_t ptr = ((uintptr_t)hi << 32) | (uintptr_t)lo;
+    mb_object *self = (mb_object *)ptr;
+    mb_posix_fiber *cur = (mb_posix_fiber *)self->fiber;
+    if (self && self->brain) self->brain(self);
+    self->alive = 0;
+    mb_object *next = (!self->sched->stop) ? alive_next(self->sched, self->sched->current) : NULL;
+    if (next && next != self && next->fiber)
+        swapcontext(&cur->ctx, &((mb_posix_fiber *)next->fiber)->ctx);
+    else if (self->sched->main_fiber)
+        swapcontext(&cur->ctx, (ucontext_t *)self->sched->main_fiber);
+}
+
+static mb_posix_fiber *posix_fiber_create(mb_object *obj) {
+    mb_posix_fiber *f = (mb_posix_fiber *)calloc(1, sizeof *f);
+    if (!f) return NULL;
+    if (getcontext(&f->ctx) != 0) { free(f); return NULL; }
+    f->ctx.uc_stack.ss_sp = f->stack;
+    f->ctx.uc_stack.ss_size = sizeof f->stack;
+    f->ctx.uc_link = (ucontext_t *)obj->sched->main_fiber;
+    uintptr_t p = (uintptr_t)obj;
+    makecontext(&f->ctx, (void (*)(void))posix_fiber_entry, 2,
+                (uint32_t)((uint64_t)p >> 32), (uint32_t)(p & 0xffffffffu));
+    return f;
 }
 #endif
 
@@ -41,6 +73,13 @@ int mb_scheduler_init(mb_scheduler *s, size_t capacity) {
     s->capacity = capacity;
 #ifdef _WIN32
     s->main_fiber = ConvertThreadToFiber(NULL);
+    if (!s->main_fiber) {
+        free(s->ring);
+        s->ring = NULL;
+        return -1;
+    }
+#elif defined(MB_HAVE_UCONTEXT)
+    s->main_fiber = calloc(1, sizeof(ucontext_t));
     if (!s->main_fiber) {
         free(s->ring);
         s->ring = NULL;
@@ -60,6 +99,9 @@ void mb_scheduler_fini(mb_scheduler *s) {
             DeleteFiber(o->fiber);
             o->fiber = NULL;
         }
+#elif defined(MB_HAVE_UCONTEXT)
+        free(o->fiber);
+        o->fiber = NULL;
 #endif
         o->alive = 0;
     }
@@ -69,6 +111,9 @@ void mb_scheduler_fini(mb_scheduler *s) {
         ConvertFiberToThread();
         s->main_fiber = NULL;
     }
+#elif defined(MB_HAVE_UCONTEXT)
+    free(s->main_fiber);
+    s->main_fiber = NULL;
 #endif
     memset(s, 0, sizeof *s);
 }
@@ -83,6 +128,13 @@ int mb_scheduler_add(mb_scheduler *s, mb_object *object) {
         object->fiber = NULL;
     }
     object->fiber = CreateFiber(0, fiber_entry, object);
+    if (!object->fiber) {
+        object->alive = 0;
+        return -1;
+    }
+#elif defined(MB_HAVE_UCONTEXT)
+    free(object->fiber);
+    object->fiber = posix_fiber_create(object);
     if (!object->fiber) {
         object->alive = 0;
         return -1;
@@ -103,16 +155,20 @@ void mb_obj_yield(mb_object *self) {
     if (s->stop) {
 #ifdef _WIN32
         if (s->main_fiber) SwitchToFiber(s->main_fiber);
+#elif defined(MB_HAVE_UCONTEXT)
+        if (s->main_fiber && self->fiber)
+            swapcontext(&((mb_posix_fiber *)self->fiber)->ctx, (ucontext_t *)s->main_fiber);
 #endif
         return;
     }
     mb_object *next = alive_next(s, s->current);
 #ifdef _WIN32
-    /* Switching to the currently running fiber is invalid on Windows. With a
-     * single runnable object, return cooperatively (Delay busy-frames). */
     if (next && next != self && next->fiber) SwitchToFiber(next->fiber);
     else if ((!next || next == self) && s->main_fiber && s->stop)
         SwitchToFiber(s->main_fiber);
+#elif defined(MB_HAVE_UCONTEXT)
+    if (next && next != self && next->fiber && self->fiber)
+        swapcontext(&((mb_posix_fiber *)self->fiber)->ctx, &((mb_posix_fiber *)next->fiber)->ctx);
 #else
     (void)next;
 #endif
@@ -127,6 +183,10 @@ int mb_obj_new_brain(mb_object *self, mb_brain_fn brain) {
         self->fiber = NULL;
     }
     self->fiber = CreateFiber(0, fiber_entry, self);
+    if (!self->fiber) return -1;
+#elif defined(MB_HAVE_UCONTEXT)
+    free(self->fiber);
+    self->fiber = posix_fiber_create(self);
     if (!self->fiber) return -1;
 #endif
     self->alive = 1;
@@ -150,8 +210,10 @@ int mb_scheduler_run(mb_scheduler *s) {
 #ifdef _WIN32
     if (!first->fiber) return -1;
     SwitchToFiber(first->fiber);
+#elif defined(MB_HAVE_UCONTEXT)
+    if (!first->fiber || !s->main_fiber) return -1;
+    swapcontext((ucontext_t *)s->main_fiber, &((mb_posix_fiber *)first->fiber)->ctx);
 #else
-    /* Non-Windows: cooperative polling without stack switch. */
     while (!s->stop) {
         int any = 0;
         for (size_t i = 0; i < s->count; i++) {

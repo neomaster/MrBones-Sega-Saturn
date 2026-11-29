@@ -177,8 +177,12 @@ int snd1_ton_layer(const snd1_span *span, unsigned voice, uint8_t note,
             continue;
         unsigned pitch = voice_be16(layer + 0x12u);
         int octave = (int)((pitch >> 11u) & 15u);
+        uint16_t flags_hi = voice_be16(layer + 0x02u);
         uint16_t eg1 = voice_be16(layer + 0x0au);
         uint16_t eg2 = voice_be16(layer + 0x0cu);
+        uint16_t lfo = voice_be16(layer + 0x14u);
+        uint8_t pan_byte = layer[0x18];
+        /* Allow SSCTL noise layers even when sample length is minimal. */
         *tone = (snd1_tone){span->data + start, count, voice_be16(layer + 6u),
                             (layer[3] >> 5u) & 3u, pcm8,
                             layer[0x19] & 127u, (int8_t)layer[0x1a],
@@ -190,7 +194,15 @@ int snd1_ton_layer(const snd1_span *span, unsigned voice, uint8_t note,
                             (uint8_t)(eg2 & 0x1fu),
                             (uint8_t)((eg2 >> 10u) & 0x0fu),
                             (uint8_t)((eg1 >> 5u) & 1u),
-                            layer[0x10]};
+                            layer[0x10],
+                            (uint8_t)((flags_hi >> 7u) & 3u),
+                            (uint8_t)((pan_byte >> 5u) & 7u),
+                            (uint8_t)(pan_byte & 0x1fu),
+                            (uint8_t)((lfo >> 10u) & 0x1fu),
+                            (uint8_t)((lfo >> 8u) & 3u),
+                            (uint8_t)((lfo >> 5u) & 7u),
+                            (uint8_t)((lfo >> 3u) & 3u),
+                            (uint8_t)(lfo & 7u)};
         *next_layer = i + 1u;
         return 0;
     }

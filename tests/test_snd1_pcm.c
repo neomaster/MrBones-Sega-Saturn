@@ -90,6 +90,8 @@ int main(void) {
         ton[26] = (uint8_t)((3u << 2u) | (8u >> 3u));
         ton[27] = (uint8_t)(((8u & 7u) << 5u) | 12u);
         ton[30] = 48u;
+        ton[34] = 0xf8u; ton[35] = 0xe7u; /* LFOF=30, PLFOS=7, ALFOS=7 */
+        ton[38] = 0xf3u;                  /* DISDL=7, DIPAN=19 */
         /* Layer 1: note 0x4D..0x4F, 8-bit (pcm8b=1), SA=84, LEA=3 (4 bytes). */
         ton[46] = 0x4D; ton[47] = 0x4F;
         ton[49] = 0x30; ton[51] = 84;
@@ -110,7 +112,9 @@ int main(void) {
             CHECK(snd1_ton_layer(&tspan, 0, 0x52u, &next, &decoded) == 0);
             CHECK(decoded.ar == 13u && decoded.d1r == 9u && decoded.d2r == 15u &&
                   decoded.dl == 8u && decoded.rr == 12u && decoded.krs == 3u &&
-                  decoded.eghold == 1u && decoded.tl == 48u);
+                  decoded.eghold == 1u && decoded.tl == 48u &&
+                  decoded.lfof == 30u && decoded.plfos == 7u && decoded.alfos == 7u &&
+                  decoded.disdl == 7u && decoded.dipan == 19u);
         }
         /* Reject raw PCM offset table or truncated slice. */
         CHECK(snd1_ton_is_bank(&span) == 0);

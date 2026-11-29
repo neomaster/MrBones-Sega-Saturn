@@ -86,6 +86,10 @@ struct host_audio {
     volatile LONG movie_state;
     volatile LONG movie_position_ms;
     volatile LONG movie_paused;
+    void *bgm_blob;
+    runway_sfx_bgm bgm;
+    SRWLOCK bgm_lock;
+    int is_bgm;
 };
 
 static uint32_t level_to_gain_q16(unsigned level) {
@@ -112,6 +116,19 @@ static void apply_software_gain(int16_t *pcm, size_t samples, uint32_t gain_q16)
     if (gain_q16 >= 65536u) return;
     for (size_t i = 0; i < samples; ++i)
         pcm[i] = (int16_t)(((int32_t)pcm[i] * (int32_t)gain_q16) >> 16);
+}
+
+static int16_t mixer_soft_clip(int32_t x) {
+    const int32_t knee = 24576;
+    const int32_t span = 32767 - knee;
+    if (x >= -knee && x <= knee) return (int16_t)x;
+    if (x > knee) {
+        int64_t d = (int64_t)(x - knee);
+        return (int16_t)(knee + (int32_t)((d * span) / (d + span)));
+    } else {
+        int64_t d = (int64_t)(-knee - x);
+        return (int16_t)(-knee - (int32_t)((d * span) / (d + span)));
+    }
 }
 
 #define BUF_POOL 4
@@ -199,8 +216,82 @@ static DWORD WINAPI audio_thread(void *param) {
     return 0;
 }
 
+#define BGM_BUF_POOL 4
+#define BGM_CHUNK_FRAMES 1024u
+
+static DWORD WINAPI seq_bgm_thread(void *param) {
+    host_audio *a = (host_audio *)param;
+    if (is_muted()) {
+        while (!a->stop) Sleep(5);
+        return 0;
+    }
+    WAVEFORMATEX fmt = {0};
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = 2;
+    fmt.nSamplesPerSec = RUNWAY_SFX_NATIVE_RATE;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = 4;
+    fmt.nAvgBytesPerSec = RUNWAY_SFX_NATIVE_RATE * 4u;
+    if (waveOutOpen(&a->wave, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
+        return 1;
+
+    int16_t *pcm[BGM_BUF_POOL] = {0};
+    WAVEHDR hdr[BGM_BUF_POOL] = {0};
+    int prepared[BGM_BUF_POOL] = {0};
+    int fail = 0;
+    for (int i = 0; i < BGM_BUF_POOL; i++) {
+        pcm[i] = malloc(BGM_CHUNK_FRAMES * 2u * sizeof(int16_t));
+        if (!pcm[i]) { fail = 1; break; }
+        hdr[i].lpData = (LPSTR)pcm[i];
+    }
+    while (!a->stop && !fail) {
+        for (int i = 0; i < BGM_BUF_POOL && !a->stop; i++) {
+            if (prepared[i]) {
+                if (!(hdr[i].dwFlags & WHDR_DONE)) continue;
+                waveOutUnprepareHeader(a->wave, &hdr[i], sizeof hdr[i]);
+                prepared[i] = 0;
+            }
+            AcquireSRWLockExclusive(&a->bgm_lock);
+            runway_sfx_bgm_render(&a->bgm, pcm[i], BGM_CHUNK_FRAMES);
+            ReleaseSRWLockExclusive(&a->bgm_lock);
+
+            uint32_t gain = stream_gain_q16(a);
+            if (!gain) {
+                memset(pcm[i], 0, BGM_CHUNK_FRAMES * 2u * sizeof(int16_t));
+            } else {
+                if (!stereo_on()) host_audio_mono_downmix(pcm[i], BGM_CHUNK_FRAMES);
+                apply_software_gain(pcm[i], BGM_CHUNK_FRAMES * 2u, gain);
+            }
+            hdr[i].dwBufferLength = (DWORD)(BGM_CHUNK_FRAMES * 2u * sizeof(int16_t));
+            hdr[i].dwFlags = 0;
+            if (waveOutPrepareHeader(a->wave, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) {
+                fail = 1;
+                break;
+            }
+            prepared[i] = 1;
+            if (waveOutWrite(a->wave, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) {
+                waveOutUnprepareHeader(a->wave, &hdr[i], sizeof hdr[i]);
+                prepared[i] = 0;
+                fail = 1;
+                break;
+            }
+        }
+        Sleep(5);
+    }
+    waveOutReset(a->wave);
+    for (int i = 0; i < BGM_BUF_POOL; i++) {
+        if (prepared[i]) waveOutUnprepareHeader(a->wave, &hdr[i], sizeof hdr[i]);
+        free(pcm[i]);
+    }
+    waveOutClose(a->wave);
+    a->wave = NULL;
+    return 0;
+}
+
 #define MOVIE_BUF_POOL 4
 #define MOVIE_CHUNK_FRAMES 1024u
+/* Calibrate FMV level to -1.85 dB (0.80816 * 65536 = 52964) to match Saturn PlayDuckMovie. */
+#define MOVIE_GAIN_CAL_Q16 52964u
 
 static DWORD WINAPI movie_thread(void *param) {
     host_audio *a = param;
@@ -276,14 +367,9 @@ static DWORD WINAPI movie_thread(void *param) {
             if (take > chunk_samples) take = chunk_samples;
             memcpy(pcm[i], a->movie_pcm + cursor, take * sizeof(int16_t));
             cursor += take;
-            uint32_t gain = stream_gain_q16(a);
-            if (!gain) {
-                memset(pcm[i], 0, take * sizeof(int16_t));
-            } else {
-                if (a->movie_channels == 2u && !stereo_on())
-                    host_audio_mono_downmix(pcm[i], take / 2u);
-                apply_software_gain(pcm[i], take, gain);
-            }
+            /* AVI PCM retains its recorded stereo channels regardless of STEREO option. */
+            uint32_t gain = (uint32_t)(((uint64_t)stream_gain_q16(a) * MOVIE_GAIN_CAL_Q16) >> 16);
+            apply_software_gain(pcm[i], take, gain);
             hdr[i].dwBufferLength = (DWORD)(take * sizeof(int16_t));
             hdr[i].dwFlags = 0;
             if (waveOutPrepareHeader(a->wave, &hdr[i], sizeof hdr[i]) != MMSYSERR_NOERROR) {
@@ -373,6 +459,39 @@ host_audio *host_audio_start_pcm16(const int16_t *pcm, size_t samples, unsigned 
     return a;
 }
 
+host_audio *host_audio_start_seq_bgm(const runway_sfx *sfx) {
+    if (!sfx || !sfx->bgm_is_seq || !sfx->blob || sfx->blob_size < 96u)
+        return NULL;
+    host_audio *a = (host_audio *)calloc(1, sizeof *a);
+    if (!a) return NULL;
+    a->bgm_blob = malloc(sfx->blob_size);
+    if (!a->bgm_blob) { free(a); return NULL; }
+    memcpy(a->bgm_blob, sfx->blob, sfx->blob_size);
+    InitializeSRWLock(&a->bgm_lock);
+    if (runway_sfx_bgm_init(&a->bgm, a->bgm_blob, sfx->blob_size) != 0 ||
+        runway_sfx_bgm_select(&a->bgm, sfx->bgm_seq_bank, sfx->bgm_seq_song,
+                              sfx->bgm_seq_vol) != 0) {
+        free(a->bgm_blob);
+        free(a);
+        return NULL;
+    }
+    a->is_bgm = 1;
+    a->thread = CreateThread(NULL, 0, seq_bgm_thread, a, 0, NULL);
+    if (!a->thread) {
+        free(a->bgm_blob);
+        free(a);
+        return NULL;
+    }
+    return a;
+}
+
+void host_audio_bgm_event(host_audio *audio, unsigned event_id) {
+    if (!audio || !audio->is_bgm) return;
+    AcquireSRWLockExclusive(&audio->bgm_lock);
+    runway_sfx_bgm_handle_event(&audio->bgm, event_id);
+    ReleaseSRWLockExclusive(&audio->bgm_lock);
+}
+
 static host_audio *start_cdda(cdimage *cd, int track, int menu_mix) {
     if (!cd || track < 2) return NULL;
     host_audio *a = (host_audio *)calloc(1, sizeof *a);
@@ -400,6 +519,7 @@ void host_audio_stop(host_audio *audio) {
         WaitForSingleObject(audio->thread, INFINITE);
         CloseHandle(audio->thread);
     }
+    free(audio->bgm_blob);
     free(audio->movie_pcm);
     free(audio);
 }
@@ -420,8 +540,8 @@ void host_audio_fade_stop(host_audio *audio, unsigned duration_ms) {
 #define SFX_MAX_VOICES 32u
 
 typedef struct {
-    int16_t *mono;
-    size_t length;
+    int16_t *stereo;
+    size_t frames;
     uint64_t position;
     unsigned rate;
 } sfx_voice;
@@ -431,34 +551,46 @@ static sfx_voice sfx_voices[SFX_MAX_VOICES];
 static int sfx_running;
 
 static void free_sfx_voice(sfx_voice *voice) {
-    free(voice->mono);
+    free(voice->stereo);
     memset(voice, 0, sizeof *voice);
 }
 
-/* One stereo output stream mixes overlapping one-shots before handing them to WinMM. */
-static int fill_sfx_block(int16_t *stereo) {
+/* One stereo output stream mixes overlapping one-shots with soft-clipping before WinMM. */
+static int fill_sfx_block(int16_t *stereo_out) {
     int used = 0;
     uint32_t gain = is_muted() ? 0u : level_to_gain_q16(current_volume_level());
+    int want_stereo = stereo_on();
     AcquireSRWLockExclusive(&sfx_lock);
     for (unsigned i = 0; i < SFX_BLOCK_FRAMES; ++i) {
-        int sample = 0;
+        int32_t sum_l = 0, sum_r = 0;
         for (unsigned j = 0; j < SFX_MAX_VOICES; ++j) {
             sfx_voice *voice = &sfx_voices[j];
-            if (!voice->mono) continue;
+            if (!voice->stereo) continue;
             used = 1;
             size_t index = (size_t)(voice->position / SFX_OUTPUT_RATE);
-            unsigned fraction = (unsigned)(voice->position % SFX_OUTPUT_RATE);
-            int a = voice->mono[index];
-            int b = index + 1u < voice->length ? voice->mono[index + 1u] : a;
-            sample += a + (b - a) * (int)fraction / (int)SFX_OUTPUT_RATE;
+            if (voice->rate == SFX_OUTPUT_RATE) {
+                sum_l += voice->stereo[2u * index];
+                sum_r += voice->stereo[2u * index + 1u];
+            } else {
+                unsigned fraction = (unsigned)(voice->position % SFX_OUTPUT_RATE);
+                size_t next = index + 1u < voice->frames ? index + 1u : index;
+                int al = voice->stereo[2u * index], bl = voice->stereo[2u * next];
+                int ar = voice->stereo[2u * index + 1u], br = voice->stereo[2u * next + 1u];
+                sum_l += al + (bl - al) * (int)fraction / (int)SFX_OUTPUT_RATE;
+                sum_r += ar + (br - ar) * (int)fraction / (int)SFX_OUTPUT_RATE;
+            }
             voice->position += voice->rate;
-            if (voice->position / SFX_OUTPUT_RATE >= voice->length)
+            if (voice->position / SFX_OUTPUT_RATE >= voice->frames)
                 free_sfx_voice(voice);
         }
-        sample = (int)(((int64_t)sample * (int64_t)gain) >> 16);
-        if (sample < -32768) sample = -32768;
-        if (sample > 32767) sample = 32767;
-        stereo[2u*i] = stereo[2u*i + 1u] = (int16_t)sample;
+        if (!want_stereo) {
+            int32_t m = (sum_l + sum_r) / 2;
+            sum_l = sum_r = m;
+        }
+        sum_l = (int32_t)(((int64_t)sum_l * (int64_t)gain) >> 16);
+        sum_r = (int32_t)(((int64_t)sum_r * (int64_t)gain) >> 16);
+        stereo_out[2u * i]      = mixer_soft_clip(sum_l);
+        stereo_out[2u * i + 1u] = mixer_soft_clip(sum_r);
     }
     ReleaseSRWLockExclusive(&sfx_lock);
     return used;
@@ -466,7 +598,7 @@ static int fill_sfx_block(int16_t *stereo) {
 
 static int sfx_pending(void) {
     for (unsigned i = 0; i < SFX_MAX_VOICES; ++i)
-        if (sfx_voices[i].mono) return 1;
+        if (sfx_voices[i].stereo) return 1;
     return 0;
 }
 
@@ -543,27 +675,12 @@ done:
     return (DWORD)failed;
 }
 
-int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
-    if (!pcm || !length || rate < 4000u || rate > 48000u) return -1;
-    if (is_muted() || current_volume_level() == 0u) return 0;
-    if (length > 132300u) length = 132300u;
-    int16_t *mono = malloc(length * sizeof *mono);
-    if (!mono) return -1;
-    size_t fade = length / 8u;
-    if (fade > 48u) fade = 48u;
-    for (size_t i = 0; i < length; ++i) {
-        int value = (int)pcm[i] * 72;
-        if (fade > 1u) {
-            if (i < fade) value = value * (int)i / (int)fade;
-            else if (i >= length - fade) value = value * (int)(length - 1u - i) / (int)fade;
-        }
-        mono[i] = (int16_t)value;
-    }
+static int enqueue_sfx_stereo(int16_t *stereo, size_t frames, unsigned rate) {
     int result = -1;
     AcquireSRWLockExclusive(&sfx_lock);
     for (unsigned i = 0; i < SFX_MAX_VOICES; ++i) {
-        if (sfx_voices[i].mono) continue;
-        sfx_voices[i] = (sfx_voice){mono, length, 0, rate};
+        if (sfx_voices[i].stereo) continue;
+        sfx_voices[i] = (sfx_voice){stereo, frames, 0, rate};
         if (!sfx_running) {
             HANDLE thread = CreateThread(NULL, 0, pcm8_thread, NULL, 0, NULL);
             if (!thread) {
@@ -577,13 +694,60 @@ int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
         break;
     }
     ReleaseSRWLockExclusive(&sfx_lock);
-    if (result) free(mono);
+    if (result) free(stereo);
     return result;
+}
+
+int host_audio_play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned rate) {
+    if (!stereo_pcm || !frames || rate < 4000u || rate > 96000u) return -1;
+    if (is_muted() || current_volume_level() == 0u) return 0;
+    if (frames > 264600u) frames = 264600u;
+    int16_t *buf = malloc(frames * 2u * sizeof *buf);
+    if (!buf) return -1;
+    size_t fade = frames / 16u;
+    if (fade > 64u) fade = 64u;
+    for (size_t i = 0; i < frames; ++i) {
+        int l = stereo_pcm[2u * i] / 2;
+        int r = stereo_pcm[2u * i + 1u] / 2;
+        if (fade > 1u) {
+            if (i < fade) {
+                l = l * (int)i / (int)fade;
+                r = r * (int)i / (int)fade;
+            } else if (i >= frames - fade) {
+                l = l * (int)(frames - 1u - i) / (int)fade;
+                r = r * (int)(frames - 1u - i) / (int)fade;
+            }
+        }
+        buf[2u * i]      = (int16_t)l;
+        buf[2u * i + 1u] = (int16_t)r;
+    }
+    return enqueue_sfx_stereo(buf, frames, rate);
+}
+
+int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
+    if (!pcm || !length || rate < 4000u || rate > 48000u) return -1;
+    if (is_muted() || current_volume_level() == 0u) return 0;
+    if (length > 132300u) length = 132300u;
+    int16_t *stereo = malloc(length * 2u * sizeof *stereo);
+    if (!stereo) return -1;
+    size_t fade = length / 8u;
+    if (fade > 48u) fade = 48u;
+    for (size_t i = 0; i < length; ++i) {
+        int value = (int)pcm[i] * 72;
+        if (fade > 1u) {
+            if (i < fade) value = value * (int)i / (int)fade;
+            else if (i >= length - fade) value = value * (int)(length - 1u - i) / (int)fade;
+        }
+        stereo[2u * i] = stereo[2u * i + 1u] = (int16_t)value;
+    }
+    return enqueue_sfx_stereo(stereo, length, rate);
 }
 #else
 struct host_audio { int dummy; };
 host_audio *host_audio_start_cdda(cdimage *cd, int track) { (void)cd;(void)track; return NULL; }
 host_audio *host_audio_start_menu_cdda(cdimage *cd, int track) { (void)cd;(void)track; return NULL; }
+host_audio *host_audio_start_seq_bgm(const runway_sfx *sfx) { (void)sfx; return NULL; }
+void host_audio_bgm_event(host_audio *audio, unsigned event_id) { (void)audio; (void)event_id; }
 host_audio *host_audio_start_pcm16(const int16_t *pcm, size_t samples, unsigned rate, unsigned channels) {
     (void)pcm; (void)samples; (void)rate; (void)channels; return NULL;
 }
@@ -596,5 +760,8 @@ void host_audio_set_muted(int muted) { (void)muted; }
 void host_audio_set_stereo(int on) { (void)on; }
 int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
     (void)pcm; (void)length; (void)rate; return -1;
+}
+int host_audio_play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned rate) {
+    (void)stereo_pcm; (void)frames; (void)rate; return -1;
 }
 #endif

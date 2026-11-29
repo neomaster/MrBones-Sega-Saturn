@@ -3,11 +3,48 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mb_mkdir(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#define mb_mkdir(p) mkdir((p), 0755)
+#endif
+
+static void ensure_parent_dir(const char *file_path) {
+    char buf[MB_PATH_MAX];
+    size_t len, i;
+    if (!file_path || !*file_path) return;
+    snprintf(buf, sizeof buf, "%s", file_path);
+    len = strlen(buf);
+    while (len > 0 && buf[len - 1] != '\\' && buf[len - 1] != '/') len--;
+    if (len == 0) return;
+    buf[len - 1] = '\0';
+    for (i = 1; buf[i]; ++i) {
+        if (buf[i] == '\\' || buf[i] == '/') {
+            char saved = buf[i];
+            if (i == 2 && buf[1] == ':') continue;
+            buf[i] = '\0';
+            (void)mb_mkdir(buf);
+            buf[i] = saved;
+        }
+    }
+    if (!(strlen(buf) == 2 && buf[1] == ':'))
+        (void)mb_mkdir(buf);
+}
 
 void config_user_dir(char *out, size_t n) {
     const char *base = getenv("LOCALAPPDATA");
     if (base && *base) snprintf(out, n, "%s\\MrBonesPort", base);
     else snprintf(out, n, ".");
+}
+
+void config_ensure_user_dir(void) {
+    char ini_probe[MB_PATH_MAX];
+    const char *base = getenv("LOCALAPPDATA");
+    if (!base || !*base) return;
+    snprintf(ini_probe, sizeof ini_probe, "%s\\MrBonesPort\\mrbones.ini", base);
+    ensure_parent_dir(ini_probe);
 }
 
 static void set(char *dst, const char *v) { snprintf(dst, MB_PATH_MAX, "%s", v ? v : ""); }

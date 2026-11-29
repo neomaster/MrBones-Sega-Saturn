@@ -25,9 +25,10 @@ static runway_sfx g_sfx;
 static runway_sfx_frame g_sfx_frame;
 static int g_sfx_ok = 0;
 
-static void host_play_pcm(void *user, const int8_t *pcm, size_t length, unsigned rate) {
+static void host_play_pcm_s16(void *user, const int16_t *stereo_pcm,
+                              size_t frames, unsigned rate) {
     (void)user;
-    host_audio_play_pcm8(pcm, length, rate);
+    host_audio_play_pcm16_sfx(stereo_pcm, frames, rate);
 }
 
 static int load_runway_sfx(cdimage *cd) {
@@ -39,9 +40,9 @@ static int load_runway_sfx(cdimage *cd) {
 
 static void maybe_play_sfx(void) {
     if (g_phase && g_sfx_ok)
-        (void)runway_sfx_dispatch_frame(&g_sfx, &g_sfx_frame,
-                                        g_phase->sfx_flags,
-                                        host_play_pcm, NULL);
+        (void)runway_sfx_dispatch_frame_s16(&g_sfx, &g_sfx_frame,
+                                            g_phase->sfx_flags,
+                                            host_play_pcm_s16, NULL);
     g_sfx_frame.count = 0;
     if (g_phase) g_prev_state = g_phase->state;
 }
@@ -213,7 +214,9 @@ int main(int argc, char **argv) {
         goto done;
     }
 
-    audio = host_audio_start_cdda(&cd, (int)phase.audio_track);
+    audio = (sfx_ok && g_sfx.bgm_is_seq)
+          ? host_audio_start_seq_bgm(&g_sfx)
+          : host_audio_start_cdda(&cd, (int)phase.audio_track);
     phase.audio_started = audio != NULL;
 
     HINSTANCE instance = GetModuleHandleA(NULL);

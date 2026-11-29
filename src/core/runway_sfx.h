@@ -1,6 +1,7 @@
 #ifndef MB_RUNWAY_SFX_H
 #define MB_RUNWAY_SFX_H
 #include "cdimage.h"
+#include "snd1.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,6 +28,7 @@
 #define RUNWAY_SFX_FLAG_LAND (1u << RUNWAY_SFX_LAND)
 
 #define RUNWAY_SFX_RATE 22050u
+#define RUNWAY_SFX_NATIVE_RATE 44100u
 #define RUNWAY_SFX_FRAME_LIMIT 64u
 
 typedef struct {
@@ -65,8 +67,14 @@ typedef struct {
     uint32_t seq_counters[2]; /* SoundStartSequence groups */
     unsigned event_hits[64];  /* SoundEvent(index) host tally */
     uint8_t channel_banks[8][16], channel_programs[8][16];
+    uint8_t walk_toggle;
+    int bgm_is_seq;
+    uint8_t bgm_seq_bank, bgm_seq_song, bgm_seq_vol;
+    int bgm_cdda_track;
     int8_t *event_pcm_scratch;
     int32_t *event_mix;
+    int16_t *stereo_scratch;
+    int32_t *stereo_mix;
 } runway_sfx;
 
 int runway_sfx_load(runway_sfx *sfx, cdimage *cd);
@@ -95,10 +103,17 @@ int runway_sfx_select(runway_sfx *sfx, unsigned id,
 /* Fire every set bit in flags; invokes play(pcm,len,rate,user) per sample. */
 typedef void (*runway_sfx_play_fn)(void *user, const int8_t *pcm, size_t length,
                                    unsigned rate);
+typedef void (*runway_sfx_play_s16_fn)(void *user, const int16_t *stereo_pcm,
+                                       size_t frames, unsigned rate);
 unsigned runway_sfx_dispatch_events(runway_sfx *sfx, const runway_sfx_frame *frame,
                                     runway_sfx_play_fn play, void *user);
 unsigned runway_sfx_dispatch_frame(runway_sfx *sfx, const runway_sfx_frame *frame,
                                    unsigned flags, runway_sfx_play_fn play, void *user);
+unsigned runway_sfx_dispatch_frame_s16(runway_sfx *sfx, const runway_sfx_frame *frame,
+                                       unsigned flags, runway_sfx_play_s16_fn play,
+                                       void *user);
+int runway_sfx_event_pcm16(runway_sfx *sfx, unsigned event_id,
+                           const int16_t **stereo_pcm, size_t *frames);
 void runway_sfx_dispatch(runway_sfx *sfx, unsigned flags,
                          runway_sfx_play_fn play, void *user);
 
@@ -107,5 +122,45 @@ int runway_sfx_select_pcm(runway_sfx *sfx, unsigned id,
                           const int8_t **pcm, size_t *length);
 void runway_sfx_dispatch_pcm(runway_sfx *sfx, unsigned flags,
                              runway_sfx_play_fn play, void *user);
+
+/* Streaming 44.1 kHz 16-bit stereo SCSP SEQ BGM player for 05SND1 stage music. */
+#define RUNWAY_BGM_VOICES 24u
+
+typedef struct {
+    const uint8_t *data;
+    size_t samples;
+    unsigned loop_start, loop_mode, pcm8, ssctl;
+    double position, base_step;
+    double vel_gain, pan_l, pan_r;
+    double atten, dl_target, d1_step, d2_step, rr_step, ar_step;
+    double lfo_phase, lfo_inc, plfo_cents, alfo_depth;
+    uint32_t lfsr;
+    size_t gate_rem;
+    uint8_t plfows, alfows, channel, eg_state, active;
+} runway_bgm_voice;
+
+typedef struct {
+    const uint8_t *blob;
+    size_t blob_size;
+    snd1_span spans[12];
+    uint8_t bank, song, master_vol;
+    uint8_t saved_bank, saved_song, saved_vol;
+    int sub_active;
+    const uint8_t *seq_data;
+    size_t seq_size, song_first, song_end, commands_start;
+    size_t cursor, loop_cursor, resume_cursor;
+    unsigned division, ntempo, repeat_rem;
+    uint32_t gate_ext, step_ext, cur_tick;
+    double samples_until_next;
+    uint8_t ch_bank[16], ch_prog[16], ch_vol[16], ch_pan[16];
+    int16_t ch_bend[16];
+    runway_bgm_voice voices[RUNWAY_BGM_VOICES];
+    int active;
+} runway_sfx_bgm;
+
+int runway_sfx_bgm_init(runway_sfx_bgm *bgm, const void *snd1_blob, size_t snd1_size);
+int runway_sfx_bgm_select(runway_sfx_bgm *bgm, unsigned bank, unsigned song, unsigned vol);
+void runway_sfx_bgm_handle_event(runway_sfx_bgm *bgm, unsigned event_id);
+void runway_sfx_bgm_render(runway_sfx_bgm *bgm, int16_t *stereo_out, size_t frames);
 
 #endif

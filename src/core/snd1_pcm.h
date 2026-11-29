@@ -70,6 +70,7 @@ typedef struct {
     int octave;
     unsigned fine_step;
     uint8_t ar, d1r, d2r, dl, rr, krs, eghold, tl;
+    uint8_t ssctl, disdl, dipan, lfof, plfows, plfos, alfows, alfos;
 } snd1_tone;
 
 int snd1_ton_layer(const snd1_span *span, unsigned voice, uint8_t note,

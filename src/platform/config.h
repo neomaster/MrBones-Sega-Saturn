@@ -27,6 +27,7 @@ typedef struct {
 
 /* %LOCALAPPDATA%\MrBonesPort (falls back to "." when the variable is absent). */
 void config_user_dir(char *out, size_t n);
+void config_ensure_user_dir(void);
 void config_defaults(mb_config *c);
 /* 0 = loaded, -1 = file missing (defaults kept), -2 = unreadable. */
 int config_load_ini(mb_config *c, const char *path);

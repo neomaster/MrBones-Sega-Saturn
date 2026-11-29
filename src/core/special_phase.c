@@ -1357,11 +1357,13 @@ int special_phase_load(special_phase *phase, cdimage *cd, const char *iso_dir,
             (void)load_opt(cd, iso_dir, "20AVI", &phase->avi, &phase->avi_size);
         }
         if (phase->mode == SPECIAL_MODE_RHYTHM)
+            phase->audio_track = 3;
+        else if (kind == STAGE_KIND_GENROOM)
+            phase->audio_track = 10;
+        else if (kind == STAGE_KIND_FINALE)
             phase->audio_track = 5;
-        else if (phase->mode == SPECIAL_MODE_ACTION)
-            phase->audio_track = 6;
         else
-            phase->audio_track = 7;
+            phase->audio_track = 0;
         if (phase->textures_size == 0 && phase->avi_size == 0) goto fail;
     }
 
