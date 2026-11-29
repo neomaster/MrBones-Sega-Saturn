@@ -254,6 +254,61 @@ int main(void) {
     runway_phase_free(&phase);
     runway_sfx_free(&sfx);
     cd_close(&cd);
+
+    /* Disc 2 audio regressions: 27FINALE 0x2f TL offset, 20ICE1 0x2c w1==2
+     * sequence, 23MOAT/24STAING zero hard-clip, and 26LAFF no CD-DA BGM. */
+    {
+        const char *disc2 = getenv("MB_DISC2");
+        if (disc2 && disc2[0]) {
+            cdimage cd2;
+            if (cd_open(&cd2, disc2, err, sizeof err) == 0) {
+                runway_sfx d2;
+                const int16_t *s16 = NULL;
+                size_t nf = 0;
+                int pk = 0;
+                CHECK(runway_sfx_load_dir(&d2, &cd2, "/27FINALE") == 0);
+                CHECK(d2.bgm_is_seq == 0 && d2.bgm_cdda_track == 5);
+                CHECK(runway_sfx_event_pcm16(&d2, 0x2fu, &s16, &nf) == 0 && nf > 4000u);
+                pk = 0;
+                for (size_t k = 0; k < nf * 2u; ++k) {
+                    int a = s16[k] < 0 ? -s16[k] : s16[k];
+                    if (a > pk) pk = a;
+                }
+                CHECK(pk > 8000);
+                runway_sfx_free(&d2);
+
+                CHECK(runway_sfx_load_dir(&d2, &cd2, "/20ICE1") == 0);
+                CHECK(d2.bgm_is_seq == 1 && d2.bgm_cdda_track == 0);
+                CHECK(runway_sfx_event_pcm16(&d2, 0x2cu, &s16, &nf) == 0 && nf > 8000u);
+                pk = 0;
+                for (size_t k = 0; k < nf * 2u; ++k) {
+                    int a = s16[k] < 0 ? -s16[k] : s16[k];
+                    if (a > pk) pk = a;
+                }
+                CHECK(pk > 8000);
+                runway_sfx_free(&d2);
+
+                CHECK(runway_sfx_load_dir(&d2, &cd2, "/23MOAT") == 0);
+                CHECK(runway_sfx_event_pcm16(&d2, 0x3au, &s16, &nf) == 0 && nf > 4000u);
+                for (size_t k = 0; k < nf * 2u; ++k)
+                    CHECK(s16[k] < 32766 && s16[k] > -32767);
+                runway_sfx_free(&d2);
+
+                CHECK(runway_sfx_load_dir(&d2, &cd2, "/24STAING") == 0);
+                CHECK(runway_sfx_event_pcm16(&d2, 0x29u, &s16, &nf) == 0 && nf > 4000u);
+                for (size_t k = 0; k < nf * 2u; ++k)
+                    CHECK(s16[k] < 32766 && s16[k] > -32767);
+                runway_sfx_free(&d2);
+
+                CHECK(runway_sfx_load_dir(&d2, &cd2, "/26LAFF") == 0);
+                CHECK(d2.bgm_is_seq == 0 && d2.bgm_cdda_track == 0);
+                runway_sfx_free(&d2);
+
+                cd_close(&cd2);
+            }
+        }
+    }
+
     printf("OK runway_sfx sequence\n");
     return 0;
 }

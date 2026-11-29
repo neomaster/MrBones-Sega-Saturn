@@ -89,7 +89,7 @@ int main(void) {
         ton[25] = (uint8_t)(((9u & 3u) << 6u) | (1u << 5u) | 13u);
         ton[26] = (uint8_t)((3u << 2u) | (8u >> 3u));
         ton[27] = (uint8_t)(((8u & 7u) << 5u) | 12u);
-        ton[30] = 48u;
+        ton[29] = 48u;
         ton[34] = 0xf8u; ton[35] = 0xe7u; /* LFOF=30, PLFOS=7, ALFOS=7 */
         ton[38] = 0xf3u;                  /* DISDL=7, DIPAN=19 */
         /* Layer 1: note 0x4D..0x4F, 8-bit (pcm8b=1), SA=84, LEA=3 (4 bytes). */

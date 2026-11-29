@@ -1056,7 +1056,7 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
     else if (!strcmp(phase->stage_name, "VORTEX")) phase->audio_track = 8;
     else if (!strcmp(phase->stage_name, "VILLAGE")) phase->audio_track = 9;
     else if (!strcmp(phase->stage_name, "SHADOW")) phase->audio_track = 7;
-    else if (!strcmp(phase->stage_name, "LAFF")) phase->audio_track = 11;
+    else if (!strcmp(phase->stage_name, "LAFF")) phase->audio_track = 0;
     else phase->audio_track = 3;
     runway_skel_init(&phase->skel);
     /* §24: poofs on all sidescrl; denser on BAT*. */

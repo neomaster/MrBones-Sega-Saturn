@@ -1776,3 +1776,19 @@ Frente de integração final coordenada sobre o repositório `F:\MrBonesPort` pa
   - **MSVC Release `/MT` (`build-static/`):** **0 avisos**, **60/60 aprovados (100%)** em `80,25 s`, binário `1.557.504` bytes, SHA-256 `f6639e169f160e38bd094ecd10d3a30f9539731028c9d2b418cf36d11b37619e`.
   - **MSVC Release `/MT` (`build-chatgpt/release-static/`):** **0 avisos**, **60/60 aprovados (100%)** em `82,77 s` (+ `test_static_imports` **1/1** em `0,05 s`), binário `1.557.504` bytes, SHA-256 `0081579962320f28fe838dfcf222264d292cfc141c81a9a1da62db2eea2b2ba6`, imports diretos `bcrypt.dll`, `gdi32.dll`, `kernel32.dll`, `user32.dll`, `winmm.dll`.
   - **Pacote limpo atualizado (`F:\MrBonesRelease\dist-windows-clean.zip`):** `727.876` bytes, SHA-256 `414f95df41c576794b03a125d580f2d8ef1f0fe0128e8bd70ca37884151e7509`, validado em `run_tests.ps1 -Mode verify` e `run_tests.ps1 -Mode check` com `MB_MUTE=1`.
+
+## 2026-11-29 — Correções Específicas da Avaliação do Disco 2 (Offset `TL` no SCSP, `20ICE1` `0x2c`, `26LAFF` e Wine)
+
+- **Correção do offset de `TL` no decodificador `.TON` (`src/core/snd1_pcm.c`, `tests/test_snd1_pcm.c`):**
+  - Corrigida a leitura de `TL` de `layer[0x10]` (registrador de modulação FM `MDL/MDXSL/MDYSL` no SCSP) para `layer[0x0f]` (registrador real `TL` no SCSP). Com isso, tons modulados como `27FINALE` `0x2f` (tiros/anéis da arena, antes com pico `654/32767` ≈ `2/127`) e `20ICE1` `0x2a` (antes `678/32767`) passaram a soar em nível nominal (`29.785/32767` e `10.848/32767`) com `0` amostras ceifadas.
+- **Execução de sequências `word[1] == 2` não-BGM (`src/core/runway_sfx.c`):**
+  - `render_bank_event_44k` passou a renderizar eventos `word[1] == 2` quando `id != 1` e o banco não é o banco de BGM em curso, restaurando a sequência fatal de queda no gelo `20ICE1` `0x2c` (`bank=1, song=5`, `264.600` frames em 44,1 kHz, pico `31.112/32767`, `0` clipping).
+- **Remoção da faixa CD-DA indevida em `26LAFF` (`src/core/sidescrl_phase.c`):**
+  - Ajustado `audio_track = 0` em `26LAFF` (que não possui `SoundEvent(0x01)` de música e não usa a faixa 11 de bônus do Disco 2).
+- **Regressão Disco 2 e compatibilidade Wine (`tests/test_runway_sfx.c`, `tests/test_mrbones_paths.cmake`):**
+  - Adicionadas verificações automatizadas no Disco 2 para `27FINALE 0x2f`, `20ICE1 0x2c`, zero clipping em `23MOAT 0x3a` / `24STAING 0x29` e ausência de CD-DA em `26LAFF`.
+  - Aumentado o timeout de `test_mrbones_paths.cmake` para `20 s` para evitar falhas por latência de inicialização no Wine.
+- **Binários e pacote limpo revalidados (`MB_MUTE=1`, `0` avisos nas 4 builds):**
+  - **MSVC Release `/MT` (`build-static/mrbones.exe`):** `1.557.504` bytes, SHA-256 `1a9d681fd95308d0ce523dd1492df511be1f4b027d5b814f60a8eba81faa354a`, imports diretos `bcrypt.dll`, `gdi32.dll`, `kernel32.dll`, `user32.dll`, `winmm.dll`.
+  - **MSVC Release `/MT` (`build-chatgpt/release-static/mrbones.exe`):** `1.557.504` bytes, SHA-256 `6960d1a2bf7fe909fdbb73daa32da7be1eb7d620e6c83a74b393dd17221da3e8`.
+  - **Pacote limpo (`F:\MrBonesRelease\dist-windows-clean.zip`):** `727.900` bytes, SHA-256 `ecde618f5a8464d5068866c23a71954359c5424b137d387f94dd8ab68c893139`.

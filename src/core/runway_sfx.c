@@ -640,7 +640,9 @@ static void render_bank_event_44k(runway_sfx *sfx, const snd1_span *spans,
                              127u, 64u, 0, NULL, 0, SIZE_MAX, used);
             else
                 set_midi_channel(sfx, word);
-        } else if (word[1] == 3u) {
+        } else if (word[1] == 3u ||
+                   (word[1] == 2u && id != 1u &&
+                    (!sfx->bgm_is_seq || word[3] != sfx->bgm_seq_bank))) {
             render_sequence_44k(sfx, spans, word[3], word[4], used);
         }
     }
