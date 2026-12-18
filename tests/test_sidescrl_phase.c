@@ -809,14 +809,87 @@ int main(void) {
     if (phase.map.plane_count > 0)
         CHECK(phase.map.planes[0].blend_mode == 1u);
     {
-        unsigned u = phase.enemies.units_per_pixel ? phase.enemies.units_per_pixel : UPP;
         saturn_pad tp = {0};
-        /* Negative: exit blocked before all 17 CGlass wave rings complete. */
-        sidescrl_phase_spawn(&phase, (int)(phase.finish_x / u) - 2);
-        CHECK(sidescrl_phase_boss_remaining(&phase) == 1u);
-        saturn_pad_update_host(&tp, MB_PAD_RIGHT);
+        unsigned frames = phase.frames;
+        saturn_pad_update_host(&tp, MB_PAD_START);
         sidescrl_phase_step(&phase, &tp);
-        CHECK(phase.state != SIDESCRL_ST_FINISHED && phase.bones_x < phase.finish_x);
+        CHECK(phase.state == SIDESCRL_ST_PAUSED && phase.frames == frames);
+        for (unsigned t = 0; t < 32u; ++t) {
+            saturn_pad_update_host(&tp, MB_PAD_C);
+            sidescrl_phase_step(&phase, &tp);
+        }
+        CHECK(phase.frames == frames && phase.vortex.rings_done == 0u);
+        saturn_pad_update_host(&tp, MB_PAD_START);
+        sidescrl_phase_step(&phase, &tp);
+        CHECK(phase.state != SIDESCRL_ST_PAUSED && phase.frames == frames);
+        /* Wait beyond the final ring's spawn while holding only Right. */
+        for (unsigned t = 0; t < 720u && !sidescrl_phase_done(&phase); ++t) {
+            saturn_pad_update_host(&tp, MB_PAD_RIGHT);
+            sidescrl_phase_step(&phase, &tp);
+        }
+        CHECK(phase.state != SIDESCRL_ST_FINISHED);
+        CHECK(phase.vortex.rings_done == 0u && !phase.vortex.exit_unlocked);
+        CHECK(sidescrl_phase_boss_remaining(&phase) == 1u);
+        printf("VORTEX negative: right held, checkpoints=%u locked=%u\n",
+               phase.vortex.rings_done, sidescrl_phase_boss_remaining(&phase));
+    }
+    sidescrl_phase_free(&phase);
+    CHECK(sidescrl_phase_load(&phase, &disc1, "/17VORTEX") == 0);
+    {
+        /* Two separated checkpoints make the order and edge checks independent of the art. */
+        saturn_pad tp = {0};
+        phase.vortex.ring_count = 2;
+        phase.vortex.rot_x = phase.vortex.rot_y = 0;
+        phase.vortex.rings[0].x = -240;
+        phase.vortex.rings[0].y = -96;
+        phase.vortex.rings[1].x = 240;
+        phase.vortex.rings[1].y = 144;
+        phase.frames = 200;
+        phase.enemies.count = 0;
+        sidescrl_phase_spawn(&phase, 240);
+        phase.camera_x = 0;
+        phase.fly_y_px = 160;
+        saturn_pad_update_host(&tp, MB_PAD_C);
+        sidescrl_phase_step(&phase, &tp);
+        CHECK(phase.vortex.rings_done == 0u);
+        sidescrl_phase_spawn(&phase, 80);
+        phase.camera_x = 0;
+        phase.fly_y_px = 80;
+        saturn_pad_update_host(&tp, 0);
+        sidescrl_phase_step(&phase, &tp);
+        saturn_pad_update_host(&tp, MB_PAD_C);
+        sidescrl_phase_step(&phase, &tp);
+        CHECK(phase.vortex.rings_done == 1u && phase.vortex.rings[0].cleared);
+        sidescrl_phase_spawn(&phase, 240);
+        phase.camera_x = 0;
+        phase.fly_y_px = 160;
+        saturn_pad_update_host(&tp, MB_PAD_C);
+        sidescrl_phase_step(&phase, &tp);
+        CHECK(phase.vortex.rings_done == 1u && !phase.vortex.exit_unlocked);
+        saturn_pad_update_host(&tp, 0);
+        sidescrl_phase_step(&phase, &tp);
+        phase.camera_x = 0;
+        saturn_pad_update_host(&tp, MB_PAD_C);
+        sidescrl_phase_step(&phase, &tp);
+        CHECK(phase.vortex.rings_done == 2u && phase.vortex.rings[1].cleared && phase.vortex.exit_unlocked);
+        /* A marker at the new camera boundary must use the same location as render. */
+        phase.vortex.ring_count = 1;
+        phase.vortex.rings_done = 0;
+        phase.vortex.exit_unlocked = 0;
+        phase.vortex.rings[0].cleared = 0;
+        phase.vortex.rings[0].x = -3;
+        phase.vortex.rings[0].y = -96;
+        sidescrl_phase_spawn(&phase, 280);
+        phase.fly_y_px = 80;
+        phase.camera_x = 206u * UPP;
+        saturn_pad_update_host(&tp, 0);
+        saturn_pad_update_host(&tp, MB_PAD_C);
+        sidescrl_phase_step(&phase, &tp);
+        CHECK(phase.vortex.rings_done == 1u && phase.vortex.rings[0].cleared);
+        CHECK(sidescrl_phase_boss_remaining(&phase) == 0u);
+        /* An unlocked flag alone cannot replace the ordered completion record. */
+        phase.vortex.rings[0].cleared = 0;
+        CHECK(sidescrl_phase_boss_remaining(&phase) == 1u);
     }
     sidescrl_phase_free(&phase);
     CHECK(sidescrl_phase_load(&phase, &disc1, "/17VORTEX") == 0);
@@ -854,6 +927,43 @@ int main(void) {
             saturn_pad_update_host(&tp, 0u);
             sidescrl_phase_step(&phase, &tp);
             CHECK(phase.village.little_guys_eaten >= 1u && phase.village.little_guys_saved == 0u);
+            /* Cutting an empty thread does not rescue a person. */
+            phase.village.spiders[0].state = 0;
+            phase.village.spiders[0].has_guy = 0;
+            phase.village.spiders[0].cur_y = phase.village.spiders[0].top_y + 60;
+            CHECK(sidescrl_village_cut_thread(&phase, phase.village.spiders[0].x,
+                                              phase.village.spiders[0].top_y + 30) == 1);
+            CHECK(phase.village.little_guys_saved == 0u && phase.village.spider_meter == 0);
+
+            /* Compare the rescue icons and score at the same view and frame.
+             * Both player positions are off to the right of the HUD, with no
+             * simulation step between the renders. */
+            enum { HUD_X = 32, HUD_Y = 194, HUD_W = 72, HUD_H = 26 };
+            uint8_t hud[HUD_H][HUD_W * 4];
+            int camera_y = phase.map.camera_y;
+            phase.camera_x = 0;
+            phase.bones_x = 400u * UPP;
+            phase.enemies.defeated_count = 0;
+            CHECK(sidescrl_phase_render(&phase) == 0);
+            for (unsigned y = 0; y < HUD_H; ++y)
+                memcpy(hud[y], phase.frame_rgba + ((HUD_Y + y) * 320u + HUD_X) * 4u,
+                       sizeof hud[y]);
+
+            phase.map.camera_y = camera_y;
+            phase.enemies.defeated_count = 4;
+            CHECK(sidescrl_phase_render(&phase) == 0);
+            for (unsigned y = 0; y < HUD_H; ++y)
+                CHECK(memcmp(hud[y], phase.frame_rgba + ((HUD_Y + y) * 320u + HUD_X) * 4u,
+                             sizeof hud[y]) == 0);
+
+            phase.map.camera_y = camera_y;
+            phase.enemies.defeated_count = 0;
+            phase.bones_x = 700u * UPP;
+            CHECK(sidescrl_phase_render(&phase) == 0);
+            for (unsigned y = 0; y < HUD_H; ++y)
+                CHECK(memcmp(hud[y], phase.frame_rgba + ((HUD_Y + y) * 320u + HUD_X) * 4u,
+                             sizeof hud[y]) == 0);
+
             /* Positive: Blues cut on active silk thread drops Little Guy safely (+meter, +saved). */
             phase.village.spiders[0].state = 1;
             phase.village.spiders[0].has_guy = 1;
@@ -861,12 +971,42 @@ int main(void) {
             CHECK(sidescrl_village_cut_thread(&phase, phase.village.spiders[0].x,
                                               phase.village.spiders[0].top_y + 30) == 1);
             CHECK(phase.village.little_guys_saved == 1u && phase.village.spider_meter == 10);
+            phase.map.camera_y = camera_y;
+            CHECK(sidescrl_phase_render(&phase) == 0);
+            int hud_changed = 0;
+            for (unsigned y = 0; y < HUD_H; ++y)
+                if (memcmp(hud[y], phase.frame_rgba + ((HUD_Y + y) * 320u + HUD_X) * 4u,
+                           sizeof hud[y]) != 0)
+                    hud_changed = 1;
+            CHECK(hud_changed);
+
+            /* Another person being eaten costs meter, without undoing a rescue. */
+            unsigned eaten = phase.village.little_guys_eaten;
+            phase.village.spiders[1].state = 1;
+            phase.village.spiders[1].has_guy = 1;
+            phase.village.spiders[1].cur_y = phase.village.spiders[1].top_y + 2;
+            saturn_pad_update_host(&tp, 0u);
+            sidescrl_phase_step(&phase, &tp);
+            CHECK(phase.village.little_guys_eaten == eaten + 1u);
+            CHECK(phase.village.little_guys_saved == 1u && phase.village.spider_meter == 2);
+        }
+        sidescrl_phase_free(&phase);
+        CHECK(sidescrl_phase_load(&phase, &disc2, "/19VILLAGE") == 0);
+        {
+            saturn_pad tp = {0};
+            for (unsigned i = 0; i < 720u && !sidescrl_phase_done(&phase); ++i) {
+                saturn_pad_update_host(&tp, MB_PAD_RIGHT);
+                sidescrl_phase_step(&phase, &tp);
+            }
+            CHECK(phase.village.little_guys_saved == 0u);
+            CHECK(phase.state != SIDESCRL_ST_FINISHED && sidescrl_phase_boss_remaining(&phase) == 1u);
         }
         sidescrl_phase_free(&phase);
         CHECK(sidescrl_phase_load(&phase, &disc2, "/19VILLAGE") == 0);
         CHECK(play_to_finish(&phase));
-        printf("VILLAGE: frames=%u w=%u props=%u layers=%u %s\n", phase.frames,
-               phase.scroll_w, phase.enemies.prop_count, phase.layer_count,
+        CHECK(phase.village.little_guys_saved >= 21u && sidescrl_phase_boss_remaining(&phase) == 0u);
+        printf("VILLAGE: frames=%u w=%u props=%u layers=%u rescued=%u %s\n", phase.frames,
+               phase.scroll_w, phase.enemies.prop_count, phase.layer_count, phase.village.little_guys_saved,
                phase.status);
         sidescrl_phase_free(&phase);
 
@@ -923,34 +1063,148 @@ int main(void) {
         {
             unsigned u = phase.enemies.units_per_pixel ? phase.enemies.units_per_pixel : UPP;
             saturn_pad tp = {0};
-            int bmax = 0;
             CHECK(sidescrl_phase_boss_remaining(&phase) == 1u);
-            CHECK(stage_enemies_laff_boss_hp(&phase.enemies, &bmax) == STAGE_LAFF_BOSS_HP);
             CHECK(phase.laff.enabled == 1 && phase.laff.skel_count == 80u && phase.laff.laff_meter == 0);
-            /* Negative: GoodJoke enters CringeBrain with zero CLaffMeter gain. */
-            runway_sfx_frame sounds;
-            runway_sfx_begin_frame(&sounds);
-            int good_joke = sidescrl_laff_tell_joke(&phase, 0);
-            runway_sfx_end_frame();
-            CHECK(good_joke == 0);
-            CHECK(sounds.count == 1u && sounds.commands[0].bank == 0x29u);
-            CHECK(phase.laff.last_joke_kind == 1 && phase.laff.good_jokes == 1u && phase.laff.laff_meter == 0);
-            /* Positive: BadJoke enters LaffBrain and advances CLaffMeter. */
-            CHECK(sidescrl_laff_tell_joke(&phase, 1) == 1);
-            CHECK(phase.laff.last_joke_kind == 2 && phase.laff.bad_jokes == 1u && phase.laff.laff_meter == 16);
-            /* Exit lock: trying to walk past finish_x while Da Laff is active stays blocked. */
+            /* A defeated or absent LORD and sustained Right cannot satisfy this objective. */
+            for (unsigned i = 0; i < phase.enemies.count; ++i) {
+                stage_enemy *enemy = &phase.enemies.ents[i];
+                if (enemy->kind == STAGE_ENEMY_LORD) {
+                    enemy->active = 0;
+                    enemy->hp = 0;
+                }
+            }
+            CHECK(stage_enemies_laff_boss_alive(&phase.enemies) == 0);
             sidescrl_phase_spawn(&phase, (int)(phase.finish_x / u) - 2);
-            saturn_pad_update_host(&tp, MB_PAD_RIGHT);
-            sidescrl_phase_step(&phase, &tp);
-            CHECK(phase.state != SIDESCRL_ST_FINISHED && phase.bones_x < phase.finish_x);
+            for (unsigned i = 0; i < 660u && !sidescrl_phase_done(&phase); ++i) {
+                saturn_pad_update_host(&tp, MB_PAD_RIGHT);
+                sidescrl_phase_step(&phase, &tp);
+            }
+            CHECK(phase.state != SIDESCRL_ST_FINISHED);
+            CHECK(phase.laff.joke_part == 0u && phase.laff.bad_jokes == 0u && phase.laff.laff_meter == 0);
             CHECK(sidescrl_phase_boss_remaining(&phase) == 1u);
+            printf("LAFF negative: boss absent, right held, jokes=%u meter=%d locked=%u\n",
+                   phase.laff.bad_jokes, phase.laff.laff_meter, sidescrl_phase_boss_remaining(&phase));
+        }
+        sidescrl_phase_free(&phase);
+
+        CHECK(sidescrl_phase_load(&phase, &disc2, "/26LAFF") == 0);
+        {
+            static const unsigned parts[] = {MB_PAD_A, MB_PAD_X, MB_PAD_Z};
+            saturn_pad tp = {0};
+            runway_sfx_frame sounds;
+            /* Wrong first part enters CringeBrain without advancing the meter. */
+            saturn_pad_update_host(&tp, MB_PAD_X);
+            runway_sfx_begin_frame(&sounds);
+            sidescrl_phase_step(&phase, &tp);
+            runway_sfx_end_frame();
+            CHECK(sounds.count == 1u && sounds.commands[0].bank == 0x29u);
+            CHECK(phase.laff.last_joke_kind == 1 && phase.laff.good_jokes == 1u);
+            CHECK(phase.laff.joke_part == 0u && phase.laff.laff_meter == 0);
+            printf("LAFF negative: wrong part, part=%u meter=%d reaction=%d\n",
+                   phase.laff.joke_part, phase.laff.laff_meter, phase.laff.last_joke_kind);
+
+            /* A part pressed during the reaction must not be accepted by holding it. */
+            for (unsigned i = 0; i < 40u; ++i) {
+                saturn_pad_update_host(&tp, MB_PAD_A);
+                sidescrl_phase_step(&phase, &tp);
+            }
+            CHECK(phase.laff.joke_part == 0u && phase.laff.bad_jokes == 0u);
+            saturn_pad_update_host(&tp, 0u);
+            sidescrl_phase_step(&phase, &tp);
+            saturn_pad_update_host(&tp, MB_PAD_A | MB_PAD_X);
+            sidescrl_phase_step(&phase, &tp);
+            CHECK(phase.laff.joke_part == 0u && phase.laff.laff_meter == 0);
+            for (unsigned i = 0; i < 40u; ++i) {
+                saturn_pad_update_host(&tp, 0u);
+                sidescrl_phase_step(&phase, &tp);
+            }
+
+            saturn_pad_update_host(&tp, MB_PAD_A);
+            sidescrl_phase_step(&phase, &tp);
+            CHECK(phase.laff.joke_part == 1u && phase.laff.laff_meter == 0);
+            CHECK(phase.laff.speech_wait == phase.laff.voice_ticks[0][0] && phase.laff.speech_wait > 4u);
+            for (unsigned i = 0; i < 4u; ++i) {
+                saturn_pad_update_host(&tp, MB_PAD_A);
+                runway_sfx_begin_frame(&sounds);
+                sidescrl_phase_step(&phase, &tp);
+                runway_sfx_end_frame();
+                for (unsigned j = 0; j < sounds.count; ++j)
+                    CHECK(sounds.commands[j].kind != 3u);
+                CHECK(phase.laff.joke_part == 1u && phase.laff.laff_meter == 0);
+            }
+            saturn_pad_update_host(&tp, MB_PAD_Z);
+            sidescrl_phase_step(&phase, &tp);
+            CHECK(phase.laff.joke_part == 1u && phase.laff.speech_wait > 0u);
+            while (phase.laff.speech_wait && !sidescrl_phase_done(&phase)) {
+                saturn_pad_update_host(&tp, 0u);
+                sidescrl_phase_step(&phase, &tp);
+            }
+            CHECK(!phase.laff.speech_wait && !sidescrl_phase_done(&phase));
+            saturn_pad_update_host(&tp, MB_PAD_Z);
+            sidescrl_phase_step(&phase, &tp);
+            CHECK(phase.laff.joke_part == 0u && phase.laff.bad_jokes == 0u && phase.laff.laff_meter == 0);
+            for (unsigned i = 0; i < 40u; ++i) {
+                saturn_pad_update_host(&tp, 0u);
+                sidescrl_phase_step(&phase, &tp);
+            }
+
+            /* Complete ordered parts using only the normal controller entry point. */
+            for (unsigned joke = 0; joke < 7u; ++joke) {
+                int previous_meter = phase.laff.laff_meter;
+                for (unsigned part = 0; part < 3u; ++part) {
+                    unsigned speech = 0;
+                    saturn_pad_update_host(&tp, parts[part]);
+                    runway_sfx_begin_frame(&sounds);
+                    sidescrl_phase_step(&phase, &tp);
+                    runway_sfx_end_frame();
+                    for (unsigned i = 0; i < sounds.count; ++i) {
+                        if (sounds.commands[i].kind == 3u) {
+                            CHECK(sounds.commands[i].program == part + 1u);
+                            CHECK(sounds.commands[i].bank == 22u + joke % 3u);
+                            ++speech;
+                        }
+                    }
+                    CHECK(speech == 1u);
+                    CHECK(phase.laff.speech_wait == phase.laff.voice_ticks[joke % 3u][part]);
+                    CHECK(!sidescrl_phase_done(&phase));
+                    CHECK(phase.laff.joke_part == part + 1u);
+                    CHECK(phase.laff.laff_meter == previous_meter && phase.laff.bad_jokes == joke);
+                    CHECK(phase.laff.joke_timer == 0u && sidescrl_phase_boss_remaining(&phase) == 1u);
+                    saturn_pad_update_host(&tp, 0u);
+                    sidescrl_phase_step(&phase, &tp);
+                    unsigned reactions = 0;
+                    while (phase.laff.speech_wait && !sidescrl_phase_done(&phase)) {
+                        CHECK(phase.laff.laff_meter == previous_meter && phase.laff.joke_timer == 0u);
+                        saturn_pad_update_host(&tp, 0u);
+                        runway_sfx_begin_frame(&sounds);
+                        sidescrl_phase_step(&phase, &tp);
+                        runway_sfx_end_frame();
+                        for (unsigned i = 0; i < sounds.count; ++i) {
+                            if (sounds.commands[i].kind == 0u && sounds.commands[i].bank >= 0x2au &&
+                                sounds.commands[i].bank <= 0x2cu) ++reactions;
+                        }
+                    }
+                    CHECK(!phase.laff.speech_wait && !sidescrl_phase_done(&phase));
+                    CHECK(reactions == (part == 2u ? 1u : 0u));
+                }
+                CHECK(phase.laff.joke_part == 0u && phase.laff.last_joke_kind == 2);
+                CHECK(phase.laff.bad_jokes == joke + 1u);
+                CHECK(phase.laff.laff_meter == (joke < 6u ? (int)(joke + 1u) * 16 : 100));
+                for (unsigned i = 0; i < 40u && !sidescrl_phase_done(&phase); ++i) {
+                    saturn_pad_update_host(&tp, 0u);
+                    sidescrl_phase_step(&phase, &tp);
+                }
+            }
+            CHECK(phase.state == SIDESCRL_ST_FINISHED && sidescrl_phase_boss_remaining(&phase) == 0u);
+            printf("LAFF sequence: jokes=%u meter=%d timed reactions verified\n",
+                   phase.laff.bad_jokes, phase.laff.laff_meter);
         }
         sidescrl_phase_free(&phase);
 
         CHECK(sidescrl_phase_load(&phase, &disc2, "/26LAFF") == 0);
         CHECK(play_to_finish(&phase));
         CHECK(sidescrl_phase_boss_remaining(&phase) == 0u);
-        CHECK(phase.laff.laff_meter == 100 && phase.laff.bad_jokes >= 8u);
+        CHECK(phase.laff.laff_meter == 100 && phase.laff.bad_jokes == 7u);
         printf("LAFF: frames=%u w=%u boss_rem=%u %s\n", phase.frames,
                phase.scroll_w, sidescrl_phase_boss_remaining(&phase),
                phase.status);

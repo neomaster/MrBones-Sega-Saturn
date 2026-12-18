@@ -363,20 +363,20 @@ function Get-Tier2Tests {
     }))
 
     # --- F8: 26LAFF boundary/negative (5 tests) ---
-    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F8-01' -Tier 2 -Feature 'F8' -Title 'Negative: 26LAFF exit lock blocks finish_x while boss/meter active' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F8-01' -Tier 2 -Feature 'F8' -Title 'Negative: 26LAFF boss removal and Right cannot complete the joke objective' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'LAFF:.*boss_rem=0 LAFF finished \(EndLevel win\)' `
-            -RequiredSourceRegex 'phase\.state != SIDESCRL_ST_FINISHED && phase\.bones_x < phase\.finish_x' `
+            -RequiredOutputRegex 'LAFF negative: boss absent, right held, jokes=0 meter=0 locked=1' `
+            -RequiredSourceRegex '' `
             -StageLabel '26LAFF exit lock'
     }))
 
-    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F8-02' -Tier 2 -Feature 'F8' -Title 'Negative: 26LAFF CJunior::ToldGoodJoke triggers CringeBrain without Laff advance' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F8-02' -Tier 2 -Feature 'F8' -Title 'Negative: 26LAFF out-of-order part leaves the meter unchanged' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'LAFF:.*LAFF finished \(EndLevel win\)' `
-            -RequiredSourceRegex '(?s)GoodJoke.*?CringeBrain.*?sidescrl_laff_tell_joke\(&phase, 0\).*?laff_meter == 0' `
-            -StageLabel '26LAFF ToldGoodJoke negative'
+            -RequiredOutputRegex 'LAFF negative: wrong part, part=0 meter=0 reaction=1' `
+            -RequiredSourceRegex '' `
+            -StageLabel '26LAFF wrong part negative'
     }))
 
     [void]$tests.Add((New-E2ETestSpec -Id 'T2-F8-03' -Tier 2 -Feature 'F8' -Title 'Negative: /26LAFF without --disc2 fails cleanly with begin failed and exit 1' -Body {
@@ -451,12 +451,12 @@ function Get-Tier2Tests {
     }))
 
     # --- F10: 17VORTEX boundary/negative (5 tests) ---
-    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-01' -Tier 2 -Feature 'F10' -Title 'Negative: 17VORTEX incomplete CGlass waves block _TryEndingVortexLevel' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-01' -Tier 2 -Feature 'F10' -Title 'Negative: 17VORTEX Right cannot complete the native checkpoint sequence' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'VORTEX:.*VORTEX finished \(EndLevel win\)' `
-            -RequiredSourceRegex '(?s)"/17VORTEX".*?ring_count == 17u.*?sidescrl_phase_boss_remaining\(&phase\) == 1u.*?phase\.state != SIDESCRL_ST_FINISHED' `
-            -StageLabel '17VORTEX negative wave'
+            -RequiredOutputRegex 'VORTEX negative: right held, checkpoints=0 locked=1' `
+            -RequiredSourceRegex '' `
+            -StageLabel '17VORTEX ordered checkpoint negative'
     }))
 
     [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-02' -Tier 2 -Feature 'F10' -Title 'Boundary: 17VORTEX free-flight vertical clamping and POOF_BLUE checks' -Body {

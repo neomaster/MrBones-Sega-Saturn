@@ -165,6 +165,39 @@ static int test_blues_combat_and_pickups(void) {
         CHECK(skel.skeletism > low);
     }
 
+    /* Flight height is a virtual ground; it must not bypass actual pickup contact. */
+    stage_enemies_init_sidescrl(&e, "VORTEX", u);
+    runway_skel_init(&skel);
+    (void)runway_skel_hit(&skel, RUNWAY_DAMAGE_DEFAULT * 2);
+    {
+        int32_t low = skel.skeletism;
+        stage_enemies_add_health_pickup(&e, 45u, 160u, RUNWAY_DAMAGE_DEFAULT);
+        (void)stage_enemies_step_player(&e, &skel, 45u * u, 60u * u, 60u * u,
+                                        0, 0, NULL, 0);
+        CHECK(e.pickups_collected == 0u && e.pickups[0].active && skel.skeletism == low);
+        (void)stage_enemies_step_player(&e, &skel, 45u * u, 160u * u, 160u * u,
+                                        0, 0, NULL, 0);
+        CHECK(e.pickups_collected == 1u && !e.pickups[0].active && skel.skeletism > low);
+        int32_t healed = skel.skeletism;
+        (void)stage_enemies_step_player(&e, &skel, 45u * u, 160u * u, 160u * u,
+                                        0, 0, NULL, 0);
+        CHECK(e.pickups_collected == 1u && skel.skeletism == healed);
+    }
+
+    /* Six HUD icons represent the entire rescue goal, not the first six rescues. */
+    {
+        uint8_t hud[120u * 64u * 4u] = {0};
+        size_t first = (42u * 120u + 37u) * 4u;
+        size_t second = (42u * 120u + 49u) * 4u;
+        size_t last = (42u * 120u + 97u) * 4u;
+        stage_enemies_draw_village_hud(hud, 120u, 64u, 6u, 21u, 0u);
+        CHECK(hud[first + 1] > hud[first]);
+        CHECK(hud[second] > hud[second + 1] && hud[last] > hud[last + 1]);
+        memset(hud, 0, sizeof hud);
+        stage_enemies_draw_village_hud(hud, 120u, 64u, 21u, 21u, 0u);
+        CHECK(hud[last + 1] > hud[last]);
+    }
+
     /* High jump clears ground enemy & zone hazards; crouch dodges BAT. */
     runway_skel_init(&skel);
     runway_hazards_init_runway(&haz, u);

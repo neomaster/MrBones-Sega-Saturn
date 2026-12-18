@@ -114,6 +114,8 @@ unsigned runway_sfx_dispatch_frame_s16(runway_sfx *sfx, const runway_sfx_frame *
                                        void *user);
 int runway_sfx_event_pcm16(runway_sfx *sfx, unsigned event_id,
                            const int16_t **stereo_pcm, size_t *frames);
+/* Frames at RUNWAY_SFX_NATIVE_RATE produced by the same spoken-cue renderer. */
+size_t runway_sfx_joke_frames(runway_sfx *sfx, unsigned joke_index, unsigned part);
 void runway_sfx_dispatch(runway_sfx *sfx, unsigned flags,
                          runway_sfx_play_fn play, void *user);
 

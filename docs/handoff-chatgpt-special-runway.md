@@ -322,3 +322,102 @@ As duas suítes excluíram `test_movie_audio`. `test_static_imports` também pas
 - `SoundEvent(0x01)` agora governa o BGM de estágio entre o streamer polifônico `SEQ` de 24 vozes (`RUNWAY`, `VALLEY`, `BAT1–3`, `LOGS`, `BIGBNS` com trocas `0x2f/0x30/0x31`, `RIDE`, `ICE1–2`, `MOAT`, `STAING`) e as faixas CD-DA reais de cada disco; ações de `sfx_flags` priorizam `SoundEvent`s reais (`0x02`/`0x03`, `0x0c`, `0x17`, `0x23`, `0x13`).
 - `movie_thread` preserva os canais estéreo originais dos AVIs mesmo com `STEREO: OFF` e aplica calibração de `-1,85 dB`.
 - Adicionados `config_ensure_user_dir()`, busca de assets até 4 níveis acima do executável e suporte POSIX (`ucontext_t`, `-lm`, `strcasecmp`). Executável estático atualizado (`1.557.504` B, SHA-256 `0081579962320f28fe838dfcf222264d292cfc141c81a9a1da62db2eea2b2ba6`).
+
+## 2026-12-18 — Verificação das condições de vitória
+
+A análise partiu do HEAD 1cec0a0. O trecho fornecido pelo usuário corresponde ao comparativo histórico de 20/11/2026. A auditoria desta rodada usou os dois discos USA, os controladores atuais e entradas pelo caminho normal de saturn_pad_update_host, sempre com MB_MUTE=1. [Relatório histórico](comparativo-interacoes-saturn-windows.md) · [Sonda nativa e resultados negativos](F:/MrBonesAudioQA/1cec0a0-objectives/negative-routes-final.log)
+
+| Fase | Verificação de Direita sustentada | Alteração |
+|---|---|---|
+| 07GUITAR | Derrota em 2.240 quadros, 0 acertos e 4 erros. | A lógica existente já exige o início de riff pelo botão adequado na janela. |
+| 14DRUM | Derrota em 1.512 quadros, 25 acertos e 66 erros. | As regressões existentes cobrem grupos e cadência. |
+| 16BIGBNS | Derrota em 338 quadros, 0 peças e 0 rebotes. | A lógica atual já exige rebotes para cada onda e seis partes reunidas. |
+| 17VORTEX | 720 quadros, 0 checkpoints, saída bloqueada. | O relógio libera a disponibilidade do próximo marcador. O avanço exige uma nova pressão de C junto ao checkpoint atual, na ordem da lista nativa. Os marcadores aguardam o jogador e o render limita seu raio. |
+| 19VILLAGE | 720 quadros, 0 resgates, saída bloqueada. | O HUD acompanha little_guys_saved. O corte de uma teia ocupada é a única ação que aumenta esse contador. Outro habitante devorado reduz spider_meter e preserva a contagem cumulativa. A vitória usa o limiar de mais de 20 resgates, já presente no controlador, inclusive na saída horizontal. |
+| 26LAFF | 720 quadros, 0 piadas completas e 0% do medidor. | O estado registra três entradas distintas em ordem. Uma entrada incorreta reinicia a sequência. O medidor aumenta 16 pontos por piada completa, e a vitória aguarda sete piadas, as falas e a reação final. A regra de HP e o autoplay de combate foram retirados do objetivo. |
+
+Controle neutro também produziu zero vitórias nas seis fases. GUITAR, DRUM e BIGBNS terminaram em derrota. VORTEX, VILLAGE e LAFF permaneceram em andamento por 720 atualizações.
+
+Em VILLAGE, a contraprova anterior à correção da saída registrou vitória em 299 quadros e zero resgates com Direita sustentada. O novo autoplay aponta para uma teia existente e corta quando o estado registra um habitante capturado, usando A e os direcionais pelo caminho normal do controle. A sonda preliminar alcançou 21 resgates em 2.777 atualizações. [Contraprova da saída antiga](F:/MrBonesAudioQA/1cec0a0-objectives/negative-routes.log) · [Rota de resgate](F:/MrBonesAudioQA/1cec0a0-objectives/village-rescue-route.log)
+
+Em LAFF, a entrada A, X, Z do controle corresponde às teclas Z, V, N. Cada voz usa o renderizador nativo já existente a 44.100 Hz. A atualização espera ceil(amostras * 60 / 44100) quadros antes de aceitar outro trecho. Os nove segmentos empregados pelos bancos 22–24 renderizaram de 1,203 a 4,146 s. O medidor avança após a entrada da terceira parte na ordem exigida. [Durações medidas](F:/MrBonesAudioQA/1cec0a0-objectives/joke-lengths.log)
+
+### Limites de fidelidade
+
+- A lista carregada em VORTEX contém 17 elementos CGlass. O procedimento acima corrige a progressão automática e verifica a ordem da interação na representação nativa. A recuperação das peças CVBone e seu inventário específico continuam sem implementação. A rota dos checkpoints usa a lógica e os marcadores já presentes no projeto.
+- Em VILLAGE, o limiar de 21 pertence à lógica nativa anterior. A contagem de resgates depende dos estados de captura e soltura dos atores existentes. A correspondência de cada habitante e da meta com o Saturn continua sem nova homologação.
+- Em LAFF, esta rodada valida os três segmentos e a duração de reprodução no caminho de áudio do port. A seleção de todas as piadas, as diferentes ordens e as reações originais do Saturn continuam sem equivalência comprovada.
+- As comparações realizadas nesta rodada medem a implementação do Windows. Uma nova comparação no Ymir permanece pendente.
+
+### Testes
+
+Adicionadas verificações de ordem e pressão distinta em VORTEX, de HUD e teia vazia/ocupada em VILLAGE e de entradas incorretas, botões mantidos, intervalo de fala, reação, derrota do chefe e sequência correta em LAFF. Os testes existentes de GUITAR, DRUM e BIGBNS foram reexecutados.
+
+Rotas positivas do ensaio Release.
+
+| Fase | Quadros | Objetivo confirmado |
+|---|---:|---|
+| GUITAR | 1719 | 62 acertos e zero erros |
+| DRUM | 9084 | 933 acertos e zero erros |
+| BIGBNS | 6337 | 6 partes e 50 rebotes |
+| VORTEX | 214 | 17 checkpoints em ordem |
+| VILLAGE | 2777 | 21 resgates |
+| LAFF | 3355 | 7 piadas completas, 100% do medidor |
+
+A campanha nativa passou por MENU, 22 fases, INSERTCD, FINALE e retornou ao MENU. [Detalhes de CTest Release](F:/MrBonesAudioQA/1cec0a0-objectives/details-release-static.log)
+
+A Release MSVC x64 /MT compilou com zero avisos e passou 60/60 testes com MB_MUTE=1, excluindo test_movie_audio (109,53 s). O teste test_static_imports também passou isoladamente (1/1). O dumpbin confirmou KERNEL32.dll, USER32.dll, GDI32.dll, WINMM.dll e bcrypt.dll como os cinco imports diretos, com Delay Import Directory vazio. SHA-256 de build-chatgpt/release-static/mrbones.exe c4cda71494b5abe3e03b56caf49c471bf4f27f094894776042d26dc96cad9bf7. [Compilação](F:/MrBonesAudioQA/1cec0a0-objectives/build-final-release-static.log) · [CTest](F:/MrBonesAudioQA/1cec0a0-objectives/ctest-final-release-static.log) · [Imports](F:/MrBonesAudioQA/1cec0a0-objectives/release-dumpbin.txt) · [SHA-256](F:/MrBonesAudioQA/1cec0a0-objectives/release-sha256.txt)
+
+Clang Debug compilou com zero avisos e passou 58/58 testes (236,66 s), com MB_MUTE=1 e exclusão de test_movie_audio. As duas compilações foram feitas nos diretórios privados build-chatgpt/debug e build-chatgpt/release-static. [Compilação Debug](F:/MrBonesAudioQA/1cec0a0-objectives/build-final-debug.log) · [CTest Debug](F:/MrBonesAudioQA/1cec0a0-objectives/ctest-final-debug.log) · [Detalhes Debug](F:/MrBonesAudioQA/1cec0a0-objectives/details-debug.log)
+
+## 2026-12-18 — VORTEX e LAFF, revisão de controles e comparação Ymir
+
+A rodada partiu do HEAD 1cec0a0 e continuou a árvore de trabalho anterior. Corrigiu as regras genéricas já existentes nos dois controladores.
+
+- VORTEX avalia o contato com o próximo checkpoint após atualizar a câmera. A pausa congela o relógio de simulação, e a saída depende do registro completo e ordenado dos checkpoints. O carregador rejeita uma lista vazia ou além da capacidade. Uma coleta que já consta como concluída não pode ser contabilizada outra vez.
+- LAFF mantém cada parte pendente até terminar o intervalo calculado com as amostras do renderizador. Após a terceira fala terminar, o medidor avança e o som e a animação da reação começam no mesmo evento. O objetivo permanece pendente até o fim da reação. O ciclo nativo alterna os três bancos já empregados (22–24) a cada sequência completa. A API de áudio rejeita índices e partes inexistentes. A função de pontuação ficou interna ao controlador.
+
+### Comparação com Ymir 0.4.1, saída muda
+
+A sonda externa reproduziu a fita histórica de 660 entradas a partir das âncoras existentes (VORTEX 1018, LAFF 583). As entradas, os quadros e os registros dos dois pontos de som foram conferidos com a referência anterior, incluindo as leituras do controle. Além disso, os percursos positivos do port foram reproduzidos em Ymir com a mesma lista de entradas e capturou-se o último quadro apresentado.
+
+| Fase e fita | Entradas | Chamadas _SoundEvent observadas em Ymir | Eventos de banco nativos / comandos de fala | Estado nativo ao fim |
+|---|---:|---:|---|---|
+| VORTEX, histórica | 660 | 9 | 1 / 0 | 0 checkpoints, em andamento |
+| VORTEX, autoplay | 214 | 9 | 2 / 0 | 17 checkpoints, vitória |
+| LAFF, histórica | 660 | 36 | 11 / 0 | 0 piadas, em andamento |
+| LAFF, autoplay | 3150 | 207 | 8 / 21 | 7 piadas, medidor 100%, vitória |
+
+As entradas entregues às duas sondas coincidiram nos quatro ensaios. A âncora de VORTEX identifica a carga do som e a de LAFF identifica a carga de uma piada. Esses instantes permitem reprodução por controle e comparação da atividade sonora. A identidade dos estados de ator e o término da fase no Saturn permanecem sem homologação. Os quadros finais dos percursos positivos apresentam diferenças visíveis de composição e de estado da cena. A sonda original permanece na tela do túnel de VORTEX e na cena jogável de LAFF no último quadro capturado.
+
+Evidências externas ao repositório.
+
+- [CSV comparativo dos quatro ensaios](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/comparison.csv)
+- VORTEX, [quadro do port](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/vortex/native-auto/native-final.png) e [quadro Ymir](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/vortex/ymir-auto/ymir-final.png)
+- LAFF, [quadro do port](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/laff/native-auto/native-final.png) e [quadro Ymir](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/laff/ymir-auto/ymir-final.png)
+- [Hashes do estado, da fita e da sonda Ymir](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/reference-hashes.txt)
+
+A lista de VORTEX na implementação atual contém marcadores de vidro e uma coleta genérica de saúde, ainda sem o inventário específico de peças. A coleta ordenada de CVBone permanece sem implementação. LAFF usa o ciclo nativo de três bancos e três partes, sem equivalência comprovada com a seleção integral das piadas do Saturn. Os testes positivos e negativos demonstram a lógica nativa corrigida, e a comparação registra as diferenças que persistem.
+
+### Regressões e compilação
+
+Foram adicionadas regressões para pausa, contato dependente da câmera, registro incompleto de checkpoints, pontuação antes do fim da fala, reação após a fala e parâmetros de áudio inválidos. A Release estática x64 /MT passou 60/60 testes com MB_MUTE=1 e exclusão de test_movie_audio (109,70 s), sem avisos de compilação. A campanha completa também passou. O teste test_static_imports passou isoladamente (1/1). O dumpbin confirmou KERNEL32.dll, USER32.dll, GDI32.dll, WINMM.dll e bcrypt.dll, com a tabela de imports atrasados vazia.
+
+SHA-256 de build-chatgpt/release-static/mrbones.exe é 9021918142f90bb111c58055be4f300230540936b9dac05b5272ea0423db5b86. [Compilação Release](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/build-release-static.log) · [CTest Release](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/ctest-release-static.log) · [Imports](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/release-dumpbin.txt) · [SHA-256](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/release-sha256.txt)
+
+Clang Debug passou 58/58 testes (240,23 s), com zero avisos, MB_MUTE=1 e exclusão de test_movie_audio. A campanha completa passou nas duas builds. [Compilação Debug](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/build-debug.log) · [CTest Debug](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/ctest-debug.log) · [Detalhes Debug](F:/MrBonesAudioQA/1cec0a0-vortex-laff-followup/details-debug.log)
+
+## 2026-12-18 — Integração final para publicação
+
+A revisão do código e das regressões integrou as alterações anteriores de objetivos de VORTEX, VILLAGE e LAFF e os ajustes de temporização de fala.
+
+- A coleta de saúde em VORTEX exige agora proximidade vertical com o item, inclusive quando o jogador está alinhado horizontalmente ao objeto e o controlador informa um chão virtual. O teste sintético verifica a recusa fora do alcance, a coleta por contato e a ausência de duplicação.
+- O HUD de VILLAGE preserva a contagem real sobre 21 resgates. Os seis ícones representam proporcionalmente o objetivo completo, evitando apresentar todos preenchidos após o sexto resgate. O teste verifica o preenchimento parcial e completo.
+- Cinco asserções E2E de VILLAGE, LAFF e VORTEX foram atualizadas de acordo com as regressões atuais. Os quatro testes de progressão e entradas incorretas passaram a exigir evidência emitida pelo teste executável após as asserções, evitando correspondências em código de outras fases.
+- Os executáveis integrados em build e build-static foram recompilados, usando as dependências locais. O port permanece nativo.
+
+A sonda nativa da Release integrada foi vinculada novamente ao mbcore atual e reproduziu as quatro fitas já capturadas no Ymir. As entradas conferem. A rota positiva de VORTEX mantém 17 checkpoints em 214 atualizações e deixa de contabilizar a coleta de saúde indevida. LAFF mantém sete piadas nativas completas em 3150 atualizações. A homologação da recuperação específica de CVBone, das piadas do Saturn e da sincronização da saída sonora real durante a pausa continua em aberto. [Comparação final](F:/MrBonesAudioQA/1cec0a0-publication/comparison-final.csv)
+
+A Release integrada em build-static é MSVC x64 /MT, com 60/60 testes aprovados (115,78 s), zero avisos e campanha completa aprovada. O test_static_imports passou isoladamente. O dumpbin confirma KERNEL32.dll, USER32.dll, GDI32.dll, WINMM.dll e bcrypt.dll, com Delay Import Directory vazio. SHA-256 do executável integrado build-static/mrbones.exe e8e1b0568a870a1b1593580b9cc520229f79179c50d9bf433979687ada9bcde1. [Compilação](F:/MrBonesAudioQA/1cec0a0-publication/build-build-static.log) · [CTest Release](F:/MrBonesAudioQA/1cec0a0-publication/ctest-build-static.log) · [Imports](F:/MrBonesAudioQA/1cec0a0-publication/release-dumpbin.txt) · [SHA-256](F:/MrBonesAudioQA/1cec0a0-publication/release-sha256.txt)
+
+O Debug integrado em build compilou com zero avisos e passou 58/58 testes (246,56 s). Nas duas suites, MB_MUTE=1 e test_movie_audio foi excluído. A verificação E2E seletiva dos cinco casos corrigidos passou 5/5 em cada build, total de 10/10. [Compilação Debug](F:/MrBonesAudioQA/1cec0a0-publication/build-build.log) · [CTest Debug](F:/MrBonesAudioQA/1cec0a0-publication/ctest-build.log) · [E2E Debug](F:/MrBonesAudioQA/1cec0a0-publication/e2e-build.json) · [E2E Release](F:/MrBonesAudioQA/1cec0a0-publication/e2e-build-static.json)

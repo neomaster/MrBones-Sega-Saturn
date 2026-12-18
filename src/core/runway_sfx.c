@@ -219,8 +219,9 @@ void runway_sfx_emit_tone(unsigned bank, unsigned program, unsigned note, unsign
 }
 
 void runway_sfx_emit_joke(unsigned joke_index, unsigned part) {
-    emit_command((runway_sfx_command){SFX_LAFF_JOKE, (uint8_t)(joke_index & 0xffu),
-                                     (uint8_t)(part & 0xffu), 0, 0});
+    if (joke_index < 256u && part >= 1u && part <= 3u)
+        emit_command((runway_sfx_command){SFX_LAFF_JOKE, (uint8_t)joke_index,
+                                         (uint8_t)part, 0, 0});
 }
 
 /* Native 44.1 kHz stereo renderer (6 s covers multi-second LAFF speech & sequences). */
@@ -650,8 +651,9 @@ static void render_bank_event_44k(runway_sfx *sfx, const snd1_span *spans,
 
 static void render_laff_joke_44k(runway_sfx *sfx, const snd1_span *spans,
                                  unsigned joke_index, unsigned part, size_t *used) {
-    if (!sfx->laff_joke_count || !sfx->snd2_blob || !sfx->snd3_blob) return;
-    unsigned j = joke_index % sfx->laff_joke_count;
+    if (joke_index >= sfx->laff_joke_count || part < 1u || part > 3u ||
+        !sfx->snd2_blob || !sfx->snd3_blob) return;
+    unsigned j = joke_index;
     const uint8_t *s2 = (const uint8_t *)sfx->snd2_blob;
     const uint8_t *s3 = (const uint8_t *)sfx->snd3_blob;
     size_t o2 = read_be32(s2 + j * 8u), l2 = read_be32(s2 + j * 8u + 4u);
@@ -664,7 +666,6 @@ static void render_laff_joke_44k(runway_sfx *sfx, const snd1_span *spans,
     memcpy(joke_spans, spans, sizeof joke_spans);
     joke_spans[4] = (snd1_span){s3 + o3, l3};
     joke_spans[8] = (snd1_span){s2 + o2, l2};
-    if (part < 1u || part > 3u) part = 1u;
     render_sequence_44k(sfx, joke_spans, 0u, part, used);
 }
 
@@ -747,6 +748,14 @@ int runway_sfx_event_pcm16(runway_sfx *sfx, unsigned event_id,
     if (event_id >= 256u) return -1;
     const runway_sfx_frame frame = {{{SFX_EVENT, (uint8_t)event_id, 0, 0, 0}}, 1};
     return render_commands_s16(sfx, &frame, stereo_pcm, frames, 0);
+}
+
+size_t runway_sfx_joke_frames(runway_sfx *sfx, unsigned joke_index, unsigned part) {
+    if (!sfx || joke_index >= sfx->laff_joke_count || part < 1u || part > 3u) return 0;
+    const runway_sfx_frame frame = {{{SFX_LAFF_JOKE, (uint8_t)joke_index, (uint8_t)part, 0, 0}}, 1};
+    const int16_t *pcm;
+    size_t frames;
+    return render_commands_s16(sfx, &frame, &pcm, &frames, 0) ? 0 : frames;
 }
 
 int runway_sfx_event_pcm(runway_sfx *sfx, unsigned event_id,

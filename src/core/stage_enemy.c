@@ -498,7 +498,7 @@ static void step_player_shots_and_pickups(stage_enemies *e, runway_skel *skel,
         p->anim++;
         if (in_range(bones_x, p->x, 12u * u) &&
             (in_range(bones_y, p->y, 48u * u) ||
-             in_range(bones_y, ground_y, 32u * u))) {
+             (!is_stage_vortex(e) && in_range(bones_y, ground_y, 32u * u)))) {
             p->active = 0;
             e->pickups_collected++;
             if (skel)
@@ -4205,6 +4205,9 @@ void stage_enemies_draw_village_hud(uint8_t *dst_rgba, unsigned dst_w,
     int y0, rx, ry;
     unsigned i;
     if (!dst_rgba || !dst_w || dst_h < 40u) return;
+    unsigned slots = total < 6u ? total : 6u;
+    unsigned complete = saved < total ? saved : total;
+    unsigned filled = total ? (unsigned)((uint64_t)complete * slots / total) : 0u;
     y0 = (int)dst_h - 30;
     for (ry = y0 - 2; ry < y0 + 26; ry++) {
         for (rx = 6; rx < 114; rx++)
@@ -4215,14 +4218,14 @@ void stage_enemies_draw_village_hud(uint8_t *dst_rgba, unsigned dst_w,
         runway_compose_blit_sprite_scaled(dst_rgba, dst_w, dst_h, h->rgba, h->w, h->h,
                                           8, y0, 22u, 22u, 0);
     }
-    for (i = 0; i < total && i < 6u; i++) {
+    for (i = 0; i < slots; i++) {
         int gx = 32 + (int)i * 12;
-        if (i < saved && g_stxt.vil_lilguys_n > 0 && g_stxt.vil_lilguys[0].rgba) {
+        if (i < filled && g_stxt.vil_lilguys_n > 0 && g_stxt.vil_lilguys[0].rgba) {
             const stxt_frame *lg = &g_stxt.vil_lilguys[(i + (frames >> 3)) % g_stxt.vil_lilguys_n];
             runway_compose_blit_sprite_scaled(dst_rgba, dst_w, dst_h,
                                               lg->rgba, lg->w, lg->h,
                                               gx, y0, 11u, 14u, 0);
-        } else if (i < saved) {
+        } else if (i < filled) {
             draw_filled_disc(dst_rgba, dst_w, dst_h, gx + 5, y0 + 8, 4, 80, 235, 195, 230);
         } else {
             draw_filled_disc(dst_rgba, dst_w, dst_h, gx + 5, y0 + 8, 4, 215, 70, 75, 220);

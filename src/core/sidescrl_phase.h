@@ -177,7 +177,8 @@ typedef struct {
         int last_joke_kind; /* 0=none, 1=good(CringeBrain), 2=bad(LaffBrain) */
         unsigned good_jokes, bad_jokes;
         unsigned joke_timer;
-        int last_boss_hp;
+        unsigned joke_part;
+        unsigned speech_wait, voice_ticks[3][3];
     } laff;
     struct {
         int enabled;
@@ -245,9 +246,8 @@ void batwood_draw(const sidescrl_phase *phase, int screen_x, int feet_y, int cam
 /* Autoplay bot buttons: walks right, jumps upcoming pits/hazards, fires C/A. */
 unsigned sidescrl_phase_autoplay_buttons(const sidescrl_phase *phase, unsigned frame);
 
-/* 19VILLAGE spider silk cut (`CSpider::CheckThreadHit`) and 26LAFF joke machine helpers. */
+/* 19VILLAGE spider silk cut (`CSpider::CheckThreadHit`). */
 int sidescrl_village_cut_thread(sidescrl_phase *phase, int hit_x, int hit_y);
-int sidescrl_laff_tell_joke(sidescrl_phase *phase, int is_bad_joke);
 
 /* Segment C helpers: 15GLASS CKeyHole lock-in & 22SHADOW CSpirit trial progression. */
 int sidescrl_glass_unlock_keyhole(sidescrl_phase *phase);

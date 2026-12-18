@@ -1,5 +1,9 @@
 # Mr. Bones — interação com personagens e objetos no Saturn e no Windows
 
+## Atualização de 18/12/2026
+
+Os valores abaixo são a linha de base de 20/11. Uma nova verificação do código e das entradas mostrou que GUITAR, DRUM e BIGBNS já rejeitam a vitória pelas rotas antigas. A revisão atual também bloqueia as vitórias por Direita em VORTEX, VILLAGE e LAFF. VORTEX exige interação ordenada com os checkpoints nativos, VILLAGE exige resgates contabilizados pelo estado do habitante e LAFF exige três comandos por piada, com intervalos derivados do áudio. O inventário de peças de VORTEX e a seleção completa de piadas do Saturn permanecem em investigação. [Registro técnico e resultados atuais](handoff-chatgpt-special-runway.md#2026-12-18--verificação-das-condições-de-vitória)
+
 ## Atualização de FINALE em 20/11/2026
 
 A linha de FINALE na tabela registra a versão anterior à correção. Na versão atual, o disparo exige bloqueio direcional, uma carga e uma nova pressão de B. O primeiro setor apaga no passo 155 da rota automática e o filme começa no passo 1.910. A campanha agora joga o duelo. Os 66 ensaios anteriores continuam disponíveis como linha de base. [Reconstrução e dados do duelo](finale-ring-analysis.md#duelo-jogável-na-edição-usa) · [Prancha Saturn e Windows](../build-static/saturn-fidelity/finale-charge/comparativo-finale.png)

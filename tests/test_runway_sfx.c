@@ -196,6 +196,24 @@ int main(void) {
             runway_sfx_end_frame();
             CHECK(runway_sfx_dispatch_events(&laff_sfx, &jframe, play_cb, &jlog) == 1u);
             CHECK(jlog.n == 1u && jlog.lens[0] > 60000u);
+            runway_sfx_begin_frame(&jframe);
+            runway_sfx_emit_joke(256u, 1u);
+            runway_sfx_emit_joke(22u, 0u);
+            runway_sfx_emit_joke(22u, 4u);
+            runway_sfx_end_frame();
+            CHECK(jframe.count == 0u);
+            runway_sfx_begin_frame(&jframe);
+            runway_sfx_emit_joke(laff_sfx.laff_joke_count, 1u);
+            runway_sfx_end_frame();
+            CHECK(jframe.count == 1u);
+            CHECK(runway_sfx_dispatch_events(&laff_sfx, &jframe, play_cb, &jlog) == 0u);
+            CHECK(jlog.n == 1u);
+            runway_sfx_begin_frame(&jframe);
+            runway_sfx_emit_joke(22u, 1u);
+            runway_sfx_end_frame();
+            jframe.commands[0].program = 0u;
+            CHECK(runway_sfx_dispatch_events(&laff_sfx, &jframe, play_cb, &jlog) == 0u);
+            CHECK(jlog.n == 1u);
             runway_sfx_free(&laff_sfx);
             cd_close(&cd2);
         }

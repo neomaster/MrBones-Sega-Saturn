@@ -401,9 +401,9 @@ function Get-Tier1Tests {
         return [PSCustomObject]@{ Passed = $true; Detail = '19VILLAGE Disc 2 remount + win' }
     }))
 
-    [void]$tests.Add((New-E2ETestSpec -Id 'T1-F7-02' -Tier 1 -Feature 'F7' -Title '19VILLAGE CTest w=1600 props=8 (CHouse) win' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T1-F7-02' -Tier 1 -Feature 'F7' -Title '19VILLAGE CTest win after 21 rescues' -Body {
         param($BuildDir)
-        return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir -RequiredOutputRegex 'VILLAGE: frames=\d+ w=1600 props=8 layers=\d+ VILLAGE finished \(EndLevel win\)' -RequiredSourceRegex '' -StageLabel '19VILLAGE'
+        return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir -RequiredOutputRegex 'VILLAGE: frames=\d+ w=1600 props=8 layers=\d+ rescued=21 VILLAGE finished \(EndLevel win\)' -RequiredSourceRegex '' -StageLabel '19VILLAGE'
     }))
 
     [void]$tests.Add((New-E2ETestSpec -Id 'T1-F7-03' -Tier 1 -Feature 'F7' -Title '19VILLAGE 60-frame silent QPC benchmark with --disc2' -Body {
@@ -475,11 +475,11 @@ function Get-Tier1Tests {
         return [PSCustomObject]@{ Passed = ($p.Valid -and $p.NonBlackCount -gt 0); Detail = "nonBlack=$($p.NonBlackCount) ($($p.Reason))" }
     }))
 
-    [void]$tests.Add((New-E2ETestSpec -Id 'T1-F8-05' -Tier 1 -Feature 'F8' -Title '26LAFF Segment B CJunior joke state machine, CLaffSkel, and CLaffMeter verification' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T1-F8-05' -Tier 1 -Feature 'F8' -Title '26LAFF ordered input and timed reaction verification' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'LAFF:.*boss_rem=0 LAFF finished \(EndLevel win\)' `
-            -RequiredSourceRegex '(ToldGoodJoke|ToldBadJoke|CJunior|CringeBrain|LaffBrain).*?(CLaffSkel|CLaffMeter|laff_meter)' `
+            -RequiredOutputRegex 'LAFF sequence: jokes=7 meter=100 timed reactions verified' `
+            -RequiredSourceRegex '' `
             -StageLabel '26LAFF'
     }))
 
