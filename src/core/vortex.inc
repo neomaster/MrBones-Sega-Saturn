@@ -123,6 +123,17 @@ static void vortex_control(vortex_state *v, uint16_t held, uint16_t pressed) {
     if (pressed & PAD_C) v->radial_speed = -8065;
 }
 
+/* Hit_GenericVortex (0x27499a..0x2749a4) pairs each newly detached
+ * CVBone with a CButFly. CBreaker's initial split does not do this.
+ * At most eleven can overlap (60 ticks of immunity, 648 of flight). */
+static void vortex_butterfly_spawn(vortex_state *v) {
+    for (unsigned i = 0; i < sizeof v->butterfly_start / sizeof v->butterfly_start[0]; ++i) {
+        if (v->butterfly_start[i]) continue;
+        v->butterfly_start[i] = v->ticks;
+        break;
+    }
+}
+
 /* _BreakMrBonesInVortex (0x274adc) walks the removal chain. Damage at
  * 0x27497e traverses one edge of the same table and reuses a released slot. */
 static void vortex_detach(vortex_state *v, unsigned index) {
@@ -132,6 +143,7 @@ static void vortex_detach(vortex_state *v, unsigned index) {
     while (i < v->parts_count && (v->pieces[i].state != VORTEX_ATTACHED ||
                                   v->pieces[i].kind != row->drop)) ++i;
     if (i == 6) return;
+    if (v->broken) vortex_butterfly_spawn(v);
     if (i == v->parts_count) ++v->parts_count;
     else --v->restored;
     vortex_piece *p = &v->pieces[i];
@@ -146,6 +158,7 @@ static void vortex_detach(vortex_state *v, unsigned index) {
     /* Hit_GenericVortex creates a new CVBone after the actor pass.
      * Its Hanging task starts two yields after creation (0x27499a,
      * 0x28435c). The CBreaker batch already skips the split pass. */
+    p->after_hit = v->broken;
     p->start_delay = v->broken ? 2u : 0u;
     p->timer = 0;
     v->config = row->previous;
@@ -196,7 +209,137 @@ static int vortex_contact(sidescrl_phase *phase, int angle, int radius, int z, i
     return 0;
 }
 
-static void vortex_part_step(sidescrl_phase *phase, vortex_piece *p) {
+/* CButFly::MoveUp (0x284b30) starts with zero phase and speed 2.
+ * The hit test uses this tick's cubic scale, but projects the previous
+ * scale. Query the pose before the next controller update, after the
+ * creation and ChangeBrains yields. */
+static void vortex_butterfly_step(sidescrl_phase *phase) {
+    vortex_state *v = &phase->vortex;
+    for (unsigned i = 0; i < sizeof v->butterfly_start / sizeof v->butterfly_start[0]; ++i) {
+        unsigned start = v->butterfly_start[i];
+        if (!start || v->ticks - start < 2u) continue;
+        unsigned age = v->ticks - start - 2u;
+        unsigned k = age / 2u;
+        unsigned scale = k * k * k >> 16;
+        /* CheckForBonesHit (0x284ac0), unsigned scale - 409 <= 102. */
+        if (scale > 511u || phase->skel.died) {
+            v->butterfly_start[i] = 0;
+            continue;
+        }
+        if (scale < 409u) continue;
+        int last = (int)((age - 1u) / 2u);
+        int radius = (last * last * last >> 16) * VORTEX_TURN / 460;
+        int angle = -1024 * ((int)age + 1);
+        if (!vortex_contact(phase, angle, radius, 0, 0x1cccc)) continue;
+        runway_skel_add(&phase->skel, 0x3200);
+        runway_sfx_emit_at(23, 14); /* CBluePoof::Brain (0x2830d8) */
+        v->butterfly_start[i] = 0;
+    }
+}
+
+/* _SoundEvent (0x204128) runs inside the object pass. In the NTSC
+ * traces the pass straddles a retrace. Keep the sound clock independent
+ * of collision and pose updates. Units here are stereo frames at 44100 Hz. */
+enum { VORTEX_FIELD_SAMPLES = 738 };
+
+static void vortex_sound(vortex_state *v, unsigned id, unsigned sample) {
+    if (sample < VORTEX_FIELD_SAMPLES) {
+        runway_sfx_emit_at(id, sample);
+    } else if (v->pending_count < sizeof v->pending / sizeof v->pending[0]) {
+        unsigned n = v->pending_count++;
+        v->pending[n].id = (uint8_t)id;
+        v->pending[n].delay = (uint8_t)(sample - VORTEX_FIELD_SAMPLES);
+    }
+}
+
+static int vortex_spawning(const vortex_state *v) {
+    unsigned time = v->ticks % v->period;
+    for (unsigned i = 0; i + 1 < v->ring_count; ++i)
+        if (v->rings[i].spawn_frame == time) return 1;
+    return 0;
+}
+
+/* Estimate the time available before retrace in sixteenths of a sample.
+ * These are fitted task costs from SCSP callback positions, not SH-2
+ * cycle counts. Rising and returning pieces still run their brains,
+ * attached pieces release their slots. Expiry skips the joint queries. */
+static int vortex_sound_budget(const vortex_state *v, unsigned i, int expiry, int connecting) {
+    int up = 0, waiting = 0, returning = 0, attached = 0, checking = 0;
+    for (unsigned n = 0; n < v->parts_count; ++n) {
+        switch (v->pieces[n].state) {
+        case VORTEX_UP:
+            ++up;
+            if (v->pieces[n].scale >= 401) ++checking;
+            break;
+        case VORTEX_WAIT: ++waiting; break;
+        case VORTEX_ATTACHED: ++attached; break;
+        case VORTEX_CENTER: case VORTEX_DOWN: case VORTEX_ATTRACT: ++returning; break;
+        }
+    }
+    if (v->rings[i].yield_delay) {
+        /* The entire producer pass has slipped into the following field. */
+        return 240 - 56*up - 108*returning - 12*checking;
+    }
+    if (expiry) {
+        if (returning || up >= 3) return 0;
+        int budget = 4 + 10*(3 - waiting) + 36*(2 - up);
+        /* Shorter bursts after a hit have fewer live sector tasks. */
+        if (v->rings[i].mask != v->rings[i].sectors && i+1 < v->ring_count &&
+            v->rings[i+1].yield_delay) budget += 10;
+        return up == 2 && budget > 22 ? 22 : budget;
+    }
+    /* CreateWave competes with the first checks two waves behind it. */
+    if (i+2 < v->ring_count && v->rings[i+2].yield_delay) return 0;
+    if (returning && up >= 2) return 0;
+    if (up >= 3) {
+        /* With three rising bones only a sparse wave leaves room for
+         * one call, and only after the launch yield has finished. */
+        unsigned live = 0;
+        for (unsigned n = 0; n < v->ring_count; ++n)
+            for (unsigned mask = v->rings[n].mask; mask; mask &= mask-1) ++live;
+        for (unsigned n = 0; n < v->parts_count; ++n)
+            if (v->pieces[n].state == VORTEX_UP && !v->pieces[n].timer) return 0;
+        return 16 * (12 - (int)live);
+    }
+    int budget = 18 + 38*(2 - up) + 34*attached - 33*returning - 36*connecting;
+    if (attached) budget -= 34*checking;
+    return budget > 64 ? 64 : budget;
+}
+
+/* CGlass posts 0x2e before the contact queries (0x283506) and 0x2d for
+ * surviving sectors on expiry (0x2837f4). Each burst runs once, crossing
+ * the field boundary as necessary, without advancing collision or pose. */
+static void vortex_glass_burst(vortex_state *v, unsigned i, int expiry, int connecting) {
+    const vortex_ring *r = &v->rings[i];
+    int budget = vortex_sound_budget(v, i, expiry, connecting);
+    int32_t root[3] = {0};
+    vortex_xy(v->angle, v->radius, &root[0], &root[1]);
+    for (unsigned j = 0; j < 15; ++j) {
+        if (!(r->mask & (1u << j))) continue;
+        unsigned sample = (unsigned)(16 * VORTEX_FIELD_SAMPLES - budget) / 16;
+        vortex_sound(v, expiry ? 45u : 46u, sample);
+        budget -= expiry ? 12 : 22;
+        if (!expiry) {
+            int x, y;
+            vortex_xy(r->angle - (int)r->speed*512 + (int)j*0x4000,
+                      r->scale * VORTEX_TURN / 460, &x, &y);
+            /* Nearby sectors also pay the cost of testing joints. */
+            if (vortex_distance(root, x, y, 0) < 0x1c000) budget -= 46;
+        }
+    }
+}
+
+static void vortex_glass_audio(vortex_state *v, int connecting) {
+    unsigned time = v->ticks % v->period;
+    for (unsigned i = 0; i + 1 < v->ring_count; ++i) {
+        const vortex_ring *r = &v->rings[i];
+        if (!r->mask || r->yield_delay) continue;
+        unsigned age = (time + v->period - r->spawn_frame) % v->period;
+        if (age == 481 || age == 541) vortex_glass_burst(v, i, age == 541, connecting);
+    }
+}
+
+static void vortex_part_step(sidescrl_phase *phase, vortex_piece *p, unsigned *drops) {
     vortex_state *v = &phase->vortex;
     if (p->start_delay) {
         --p->start_delay;
@@ -221,8 +364,16 @@ static void vortex_part_step(sidescrl_phase *phase, vortex_piece *p) {
         ++p->timer;
         break;
     case VORTEX_DOWN: /* 0x284090 */
-        if (!p->timer++) runway_sfx_emit(47);
-        else p->scale -= 8;
+        if (!p->timer++) {
+            /* Six CVBone tasks may enter Down on the same pass. */
+            if (p->after_hit) {
+                /* Recreated CVBone runs after retrace on its first drop. */
+                runway_sfx_emit_at(47, 10);
+                p->after_hit = 0;
+            } else {
+                vortex_sound(v, 47, 724 + 4 * (*drops)++);
+            }
+        } else p->scale -= 8;
         if (p->scale <= 0) {
             p->state = VORTEX_WAIT;
             p->timer = 16;
@@ -270,9 +421,10 @@ static void vortex_part_step(sidescrl_phase *phase, vortex_piece *p) {
         if (next >= 0) {
             /* CAnyBone::Connect queues pSetConfigAfterYeild, then yields. */
             p->state = VORTEX_CONNECT;
-            runway_sfx_emit(36);
+            unsigned sample = vortex_spawning(v) ? VORTEX_FIELD_SAMPLES - 1 : 726;
+            vortex_sound(v, 36, sample);
             v->attach_sound = (v->attach_sound + 1) % 3;
-            runway_sfx_emit(36 + v->attach_sound);
+            vortex_sound(v, 36 + v->attach_sound, sample + 1);
         } else if (++p->timer > 10) {
             p->state = VORTEX_CENTER;
             p->radius = VORTEX_TURN;
@@ -320,13 +472,13 @@ static void vortex_glass_step(sidescrl_phase *phase) {
         unsigned age = (time + v->period - r->spawn_frame) % v->period;
         if (age < 2) continue;
         if (age >= 542) {
-            for (unsigned j = 0; j < 15; ++j)
-                if ((r->mask >> j) & 1u) runway_sfx_emit(45);
+            if (r->yield_delay) vortex_glass_burst(v, i, 1, 0);
             r->cleared = 1;
             r->mask = 0;
             ++v->rings_done;
             continue;
         }
+        if (r->yield_delay && age == 482) vortex_glass_burst(v, i, 0, 0);
         int size = 60 + ((int)age - 2) / 2;
         r->angle = vortex_wrap(r->angle - (int)r->speed * 512);
         r->radius = r->scale * VORTEX_TURN / 460;
@@ -335,7 +487,6 @@ static void vortex_glass_step(sidescrl_phase *phase) {
         unsigned hits = 0;
         for (unsigned j = 0; j < 15; ++j) {
             if (!((r->mask >> j) & 1u)) continue;
-            if (age == 482) runway_sfx_emit(46);
             if (!vortex_contact(phase, r->angle + (int)j*0x4000, r->radius, 0, 0x16666)) continue;
             r->mask &= ~(1u << j);
             ++hits;
@@ -368,6 +519,7 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
     v->display[slot].radius = v->radius;
     v->display[slot].scale = v->scale;
     ++v->ticks;
+    vortex_butterfly_step(phase);
     int turn = v->velocity;
     vortex_control(v, v->ticks >= 4 ? v->delayed_held : 0, v->delayed_pressed);
     /* Joypad tasks consume alternating controller reports in the NTSC
@@ -377,10 +529,18 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
         v->delayed_pressed = (uint16_t)(pad->held & ~v->delayed_held);
         v->delayed_held = pad->held;
     }
+    int connecting = 0;
+    for (unsigned i = 0; i < v->pending_count; ++i) {
+        runway_sfx_emit_at(v->pending[i].id, v->pending[i].delay);
+        if (v->pending[i].id >= 36 && v->pending[i].id <= 38) connecting = 1;
+    }
+    v->pending_count = 0;
     vortex_glass_step(phase);
     /* CBreaker::Brain yields 60 times from t=0 before splitting the body. */
     if (v->ticks == 59) {
-        runway_sfx_emit(44);
+        /* _BreakMrBonesInVortex (0x274aee) runs late in the field.
+         * The eight SCSP traces agree on the split's sample offset. */
+        runway_sfx_emit_at(44, 717);
         for (unsigned i = 1; i <= 6; ++i) vortex_detach(v, i);
         v->broken = 1;
     } else if (v->ticks >= 4 && !v->ending && v->hit_timeout <= 49) {
@@ -394,7 +554,7 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
         vortex_contact(phase, 0, 0, v->blue_z, 4000)) {
         v->blue_collected = 1;
         v->blue_tick = v->ticks;
-        runway_sfx_emit(23);
+        runway_sfx_emit_at(23, 728);
     }
     /* BuzzTheHealthBar yields during the flight. BonesAddSkeletism
      * (0x282ce2) follows it, while the pickup sound precedes it. */
@@ -403,7 +563,9 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
     vortex_project(v->angle, v->radius, &phase->actor.x, &phase->actor.y);
     if (v->hit_timeout) --v->hit_timeout;
     if (v->ticks <= 59 || phase->skel.died) return;
-    for (unsigned i = 0; i < v->parts_count; ++i) vortex_part_step(phase, &v->pieces[i]);
+    unsigned drops = 0;
+    for (unsigned i = 0; i < v->parts_count; ++i) vortex_part_step(phase, &v->pieces[i], &drops);
+    vortex_glass_audio(v, connecting);
     /* LevelSpecificState_Brain / TryEndingVortexLevel (0x27487a, 0x27457c).
      * Recheck the full configuration after the 70 yields. */
     if (!v->broken || v->config || v->restored != 6) {
@@ -416,7 +578,7 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
         if (!v->radial_speed) v->radial_speed = -8065;
     } else if (!--v->ending) {
         v->exit_unlocked = 1;
-        runway_sfx_emit(47);
+        runway_sfx_emit_at(47, 10);
     }
     if (v->scale >= 3) v->scale -= 3;
 }

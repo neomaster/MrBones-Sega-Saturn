@@ -10,6 +10,16 @@
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
+/* Ordered (field, event) pairs from the Ymir 0.4.1 _SoundEvent trace
+ * at 0x204128, relative to 0x203f42. Exit cues are checked separately. */
+static uint32_t vortex_event_hash(uint32_t hash, unsigned field, const runway_sfx_frame *s) {
+    for (unsigned i = 0; i < s->count; ++i) {
+        hash = (hash ^ field) * 16777619u;
+        hash = (hash ^ s->commands[i].bank) * 16777619u;
+    }
+    return hash;
+}
+
 static int check_exit_cue(sidescrl_phase *phase, unsigned cue) {
     runway_sfx_frame sounds;
     unsigned tick = phase->frames;
@@ -825,6 +835,7 @@ int main(void) {
         CHECK(phase.vortex.period == 3840u && phase.vortex.rings[1].spawn_frame == 240u);
         CHECK(phase.config_table == 0x28fbf0u && phase.piece_table == 0x28ebf4u);
         CHECK(phase.body_config == 0x28942cu && sidescrl_phase_boss_remaining(&phase) == 1u);
+        uint32_t sound_hash = 2166136261u;
         for (unsigned t = 1; t <= 1922u; ++t) {
             CHECK(!sidescrl_phase_done(&phase));
             saturn_pad_update_host(&tp, right ? MB_PAD_RIGHT : 0u);
@@ -833,6 +844,18 @@ int main(void) {
             sidescrl_phase_step(&phase, &tp);
             runway_sfx_end_frame();
             CHECK(!phase.vortex.exit_unlocked && sidescrl_phase_boss_remaining(&phase) == 1u);
+            sound_hash = vortex_event_hash(sound_hash, t, &sounds);
+            if (t == 152 || t == 153) {
+                CHECK(sounds.count == (t == 152 ? 4u : 2u));
+                for (unsigned n = 0; n < sounds.count; ++n) {
+                    CHECK(sounds.commands[n].bank == 0x2f);
+                    CHECK(sounds.commands[n].start_sample == (t == 152 ? 724u : 2u) + n*4u);
+                }
+            }
+            if (t == 961) CHECK(sounds.count == (right ? 3u : 1u));
+            if (!right && t == 1681)
+                CHECK(sounds.count == 2 && sounds.commands[0].bank == 0x26 &&
+                      sounds.commands[1].bank == 0x2e);
             if (right && (t == 1451 || t == 1452))
                 CHECK(phase.hazard_hits == (t == 1451 ? 3u : 4u));
             if (t == 722u) {
@@ -855,6 +878,7 @@ int main(void) {
                 CHECK(phase.hazard_hits == 5u && phase.vortex.restored == 0u);
         }
         CHECK(phase.state == SIDESCRL_ST_LOST && phase.skel.died);
+        CHECK(sound_hash == (right ? 0x552567e1u : 0xf73b03d1u));
         CHECK(phase.vortex.ticks == 1922u && phase.hazard_hits == 6u);
         CHECK(!check_exit_cue(&phase, 0x19));
         printf("VORTEX negative: %s ticks=%u hits=%u locked=%u\n",
@@ -865,6 +889,28 @@ int main(void) {
 
     CHECK(sidescrl_phase_load(&phase, &disc1, "/17VORTEX") == 0);
     {
+        /* CButFly spawned when glass dislodges a previously collected
+         * piece. This pickup is independent of the central CBlueHead. */
+        saturn_pad tp = {0};
+        for (unsigned t = 1; t <= 1565; ++t) {
+            runway_sfx_frame sounds;
+            saturn_pad_update_host(&tp, MB_PAD_LEFT);
+            runway_sfx_begin_frame(&sounds);
+            sidescrl_phase_step(&phase, &tp);
+            runway_sfx_end_frame();
+            if (t == 1563) CHECK(phase.skel.skeletism == 54272);
+            if (t == 1564) {
+                CHECK(!phase.vortex.blue_collected && phase.skel.skeletism == 67072);
+                CHECK(sounds.count == 1 && sounds.commands[0].bank == 23);
+            }
+            if (t == 1565) CHECK(!sounds.count && phase.skel.skeletism == 67072);
+        }
+        sidescrl_phase_free(&phase);
+    }
+
+    CHECK(sidescrl_phase_load(&phase, &disc1, "/17VORTEX") == 0);
+    {
+        uint32_t sound_hash = 2166136261u;
         static const unsigned order[] = {15, 11, 8, 5, 2, 1, 0};
         static const unsigned pieces[] = {2, 2, 8, 1, 1, 4};
         saturn_pad tp = {0};
@@ -876,6 +922,11 @@ int main(void) {
             runway_sfx_begin_frame(&sounds);
             sidescrl_phase_step(&phase, &tp);
             runway_sfx_end_frame();
+            sound_hash = vortex_event_hash(sound_hash, t, &sounds);
+            if (t == 59 || t == 2654) {
+                CHECK(sounds.count == 1);
+                CHECK(sounds.commands[0].start_sample == (t == 59 ? 717u : 10u));
+            }
             if (t == 2582) CHECK(!sounds.count);
             if (t == 2583)
                 CHECK(sounds.count == 2 && sounds.commands[0].bank == 0x24 &&
@@ -932,6 +983,7 @@ int main(void) {
         }
         CHECK(blue == 712u && ending == 2584u && phase.frames == 2654u);
         CHECK(!check_exit_cue(&phase, 0x18));
+        CHECK(sound_hash == 0xa7cc29e7u);
         CHECK(phase.vortex.restored == 6u && phase.vortex.exit_unlocked == 1);
         CHECK(phase.state == SIDESCRL_ST_FINISHED && sidescrl_phase_boss_remaining(&phase) == 0u);
         for (unsigned j = 0; j < 6; ++j)
@@ -1260,6 +1312,20 @@ int main(void) {
                     const uint8_t *rgb = phase.frame_rgba + (12 * 320 + 12) * 4;
                     if (t == 120) CHECK(rgb[0] == 51 && rgb[1] == 43 && rgb[2] == 43);
                     else CHECK(rgb[0] == 59 && rgb[1] == 28 && rgb[2] == 32);
+                }
+                /* RGB probes from Ymir, 320x224. Crowd, Junior, meter
+                 * and the blue palette change after the last joke. */
+                static const struct { unsigned tick, x, y, r, g, b; } probes[] = {
+                    {120, 157, 40, 107, 97, 89}, {1800, 241, 40, 111, 109, 101},
+                    {1320, 145, 145, 34, 26, 26}, {1680, 201, 140, 76, 66, 70},
+                    {4800, 130, 127, 120, 111, 104}, {120, 53, 192, 116, 101, 93},
+                    {600, 30, 198, 105, 88, 80}, {5760, 37, 200, 105, 88, 80},
+                    {5520, 231, 108, 39, 42, 103}, {5760, 317, 20, 73, 77, 138}
+                };
+                for (size_t j = 0; j < sizeof probes / sizeof probes[0]; ++j) {
+                    if (probes[j].tick != t) continue;
+                    const uint8_t *rgb = phase.frame_rgba + (probes[j].y * 320 + probes[j].x) * 4;
+                    CHECK(rgb[0] == probes[j].r && rgb[1] == probes[j].g && rgb[2] == probes[j].b);
                 }
                 /* Opaque hand before the NBG1 beam, in speech and walk. */
                 if (t == 120 || t == 600 || t == 5760) {

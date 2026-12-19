@@ -54,4 +54,6 @@ void stage_body_draw_piece(finale_body *body, const stage_body_pose *pose, uint3
                            uint8_t *rgba);
 void stage_body_draw_pose(finale_body *body, const stage_body_pose *pose, uint8_t *rgba,
                           unsigned segments, unsigned frame);
+void stage_body_draw_meter(uint8_t *rgba, const int16_t xy[8],
+                           const stxtr_record *texture, const uint8_t palette[1024]);
 #endif

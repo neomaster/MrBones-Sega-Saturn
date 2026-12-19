@@ -15,7 +15,7 @@ typedef struct {
 } vortex_order;
 
 typedef struct {
-    unsigned state, kind, index, timer, start_delay;
+    unsigned state, kind, index, timer, start_delay, after_hit;
     int angle, radius, scale, spin[3], depth;
 } vortex_piece;
 
@@ -38,6 +38,9 @@ typedef struct {
     vortex_order order[16];
     unsigned config, parts_count, restored, broken, ending, trigger;
     unsigned attach_sound, hit_timeout;
+    unsigned butterfly_start[12];
+    unsigned pending_count;
+    struct { uint8_t id, delay; } pending[6 + 15]; /* six CVBones and one glass wave */
     int blue_z, blue_collected;
     vortex_piece pieces[6];
     struct {

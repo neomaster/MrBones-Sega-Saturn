@@ -5,8 +5,8 @@
 
 /* CLaffSkel state. Animation data and the stage layout stay in the overlay. */
 typedef struct {
-    uint32_t animation;
-    unsigned age, period, variant, delay;
+    uint32_t animation, submitted[3];
+    unsigned age, period, variant, delay, born;
     int active, flip;
 } laff_spectator;
 
@@ -31,8 +31,13 @@ typedef struct {
     uint8_t random_table[256];
     uint32_t rng;
     uint32_t macro, frame, first_cringe, pending_laugh;
+    struct {
+        uint32_t frame, macro;
+        int world_x;
+    } clips[2];
     int world_x, y;
     int needle;
+    uint16_t meter_angle[4];
     int16_t sine[1024];
     unsigned meter_parts;
     unsigned distance, duration, breath, ticks;
@@ -46,6 +51,7 @@ typedef struct {
             int x, y, rotation[3], live;
         } part[LAFF_FRAGMENTS];
     } submitted[4];
+    unsigned first_reaction;
     laff_spectator spectators[80];
     laff_motion poses[4];
 } laff_junior;

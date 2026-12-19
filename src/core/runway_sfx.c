@@ -202,27 +202,31 @@ static void emit_command(runway_sfx_command command) {
 enum { SFX_EVENT, SFX_CHANNEL_NOTE, SFX_BANK_NOTE, SFX_LAFF_JOKE,
        SFX_LAFF_NOTE, SFX_LAFF_STOP };
 
+void runway_sfx_emit_at(unsigned id, unsigned start_sample) {
+    if (id < 256u && start_sample <= UINT16_MAX)
+        emit_command((runway_sfx_command){SFX_EVENT, (uint8_t)id, 0, 0, 0, (uint16_t)start_sample});
+}
+
 void runway_sfx_emit(unsigned id) {
-    if (id < 256u)
-        emit_command((runway_sfx_command){SFX_EVENT, (uint8_t)id, 0, 0, 0});
+    runway_sfx_emit_at(id, 0);
 }
 
 void runway_sfx_emit_note(unsigned channel, unsigned note, unsigned velocity) {
     if (channel < 16u && note < 128u && velocity && velocity < 128u)
         emit_command((runway_sfx_command){SFX_CHANNEL_NOTE, (uint8_t)channel, 0,
-                                         (uint8_t)note, (uint8_t)velocity});
+                                         (uint8_t)note, (uint8_t)velocity, 0});
 }
 
 void runway_sfx_emit_tone(unsigned bank, unsigned program, unsigned note, unsigned velocity) {
     if (bank < 4u && program < 128u && note < 128u && velocity && velocity < 128u)
         emit_command((runway_sfx_command){SFX_BANK_NOTE, (uint8_t)bank, (uint8_t)program,
-                                         (uint8_t)note, (uint8_t)velocity});
+                                         (uint8_t)note, (uint8_t)velocity, 0});
 }
 
 void runway_sfx_emit_joke(unsigned joke_index, unsigned part) {
     if (joke_index < 256u && part >= 1u && part <= 5u)
         emit_command((runway_sfx_command){SFX_LAFF_JOKE, (uint8_t)joke_index,
-                                         (uint8_t)part, 0, 0});
+                                         (uint8_t)part, 0, 0, 0});
 }
 
 /* _SND_CtrlDirMidi, block 0, channel 1, velocity 127. These are notes of
@@ -230,11 +234,11 @@ void runway_sfx_emit_joke(unsigned joke_index, unsigned part) {
 void runway_sfx_emit_joke_note(unsigned joke_index, unsigned note) {
     if (joke_index < 256u && (note == 60u || note == 61u || note == 72u))
         emit_command((runway_sfx_command){SFX_LAFF_NOTE, (uint8_t)joke_index,
-                                         0, (uint8_t)note, 127u});
+                                         0, (uint8_t)note, 127u, 0});
 }
 
 void runway_sfx_stop_joke(void) {
-    emit_command((runway_sfx_command){SFX_LAFF_STOP, 0, 0, 0, 0});
+    emit_command((runway_sfx_command){SFX_LAFF_STOP, 0, 0, 0, 0, 0});
 }
 
 static size_t sfx_max_frames(const runway_sfx *sfx) {
@@ -528,7 +532,7 @@ typedef struct {
 } seq_scheduled_note;
 
 static void render_sequence_44k(runway_sfx *sfx, const snd1_span *spans,
-                                unsigned bank, unsigned ordinal, size_t *used) {
+                                unsigned bank, unsigned ordinal, size_t offset, size_t *used) {
     if (bank >= 4u) return;
     const snd1_span *seq = &spans[8u + bank];
     if (seq->size < 6u) return;
@@ -621,7 +625,7 @@ static void render_sequence_44k(runway_sfx *sfx, const snd1_span *spans,
                 cur_bend[ch] = b;
                 if (bends[ch].count < 96u) {
                     size_t f = sequence_frame_44k(tick, song + 8u, ntempo, division, capacity);
-                    bends[ch].pts[bends[ch].count++] = (seq_bend_point){f, b};
+                    bends[ch].pts[bends[ch].count++] = (seq_bend_point){offset + f, b};
                 }
             }
         }
@@ -635,14 +639,14 @@ static void render_sequence_44k(runway_sfx *sfx, const snd1_span *spans,
         const seq_scheduled_note *sn = &notes[n];
         mix_note_44k(sfx, spans, sn->bank, sn->program, sn->note, sn->velocity,
                      sn->cc_vol, sn->cc_pan, sn->init_bend, &bends[sn->ch],
-                     sn->start, sn->gate, used);
+                     offset + sn->start, sn->gate, used);
     }
     free(notes);
     free(bends);
 }
 
 static void render_bank_event_44k(runway_sfx *sfx, const snd1_span *spans,
-                                  unsigned id, size_t *used) {
+                                  unsigned id, size_t offset, size_t *used) {
     mb_sound_event cursor;
     mb_sound_event_record record;
     if (mb_sound_event_open(&cursor, spans[0].data, spans[0].size, id) != 1)
@@ -656,13 +660,13 @@ static void render_bank_event_44k(runway_sfx *sfx, const snd1_span *spans,
                 mix_note_44k(sfx, spans, sfx->channel_banks[block][ch],
                              sfx->channel_programs[block][ch],
                              word[6] & 127u, word[7] & 127u,
-                             127u, 64u, 0, NULL, 0, SIZE_MAX, used);
+                             127u, 64u, 0, NULL, offset, SIZE_MAX, used);
             else
                 set_midi_channel(sfx, word);
         } else if (word[1] == 3u ||
                    (word[1] == 2u && id != 1u &&
                     (!sfx->bgm_is_seq || word[3] != sfx->bgm_seq_bank))) {
-            render_sequence_44k(sfx, spans, word[3], word[4], used);
+            render_sequence_44k(sfx, spans, word[3], word[4], offset, used);
         }
     }
 }
@@ -716,7 +720,7 @@ static void render_laff_joke_44k(runway_sfx *sfx, const snd1_span *spans,
         mix_note_44k(sfx, joke_spans, 0, 0, command->note, command->velocity,
                      127u, 64u, 0, NULL, 0, SIZE_MAX, used);
     } else if (command->program && command->program <= laff_parts(joke_spans[8])) {
-        render_sequence_44k(sfx, joke_spans, 0u, command->program, used);
+        render_sequence_44k(sfx, joke_spans, 0u, command->program, 0, used);
     }
 }
 
@@ -742,7 +746,7 @@ static int render_commands_s16(runway_sfx *sfx, const runway_sfx_frame *frame,
         unsigned selector = command->bank;
         if (command->kind == SFX_EVENT) {
             if (tally) runway_sfx_sound_event(sfx, selector);
-            render_bank_event_44k(sfx, spans, selector, &used);
+            render_bank_event_44k(sfx, spans, selector, command->start_sample, &used);
         } else if (command->kind == SFX_LAFF_JOKE || command->kind == SFX_LAFF_NOTE) {
             render_laff_joke_44k(sfx, spans, command, &used);
         } else if (command->kind == SFX_CHANNEL_NOTE || command->kind == SFX_BANK_NOTE) {
@@ -797,13 +801,13 @@ static int render_commands(runway_sfx *sfx, const runway_sfx_frame *frame,
 int runway_sfx_event_pcm16(runway_sfx *sfx, unsigned event_id,
                            const int16_t **stereo_pcm, size_t *frames) {
     if (event_id >= 256u) return -1;
-    const runway_sfx_frame frame = {{{SFX_EVENT, (uint8_t)event_id, 0, 0, 0}}, 1};
+    const runway_sfx_frame frame = {{{SFX_EVENT, (uint8_t)event_id, 0, 0, 0, 0}}, 1};
     return render_commands_s16(sfx, &frame, stereo_pcm, frames, 0);
 }
 
 size_t runway_sfx_joke_frames(runway_sfx *sfx, unsigned joke_index, unsigned part) {
     if (!part || part > runway_sfx_joke_parts(sfx, joke_index)) return 0;
-    const runway_sfx_frame frame = {{{SFX_LAFF_JOKE, (uint8_t)joke_index, (uint8_t)part, 0, 0}}, 1};
+    const runway_sfx_frame frame = {{{SFX_LAFF_JOKE, (uint8_t)joke_index, (uint8_t)part, 0, 0, 0}}, 1};
     const int16_t *pcm;
     size_t frames;
     return render_commands_s16(sfx, &frame, &pcm, &frames, 0) ? 0 : frames;
@@ -834,7 +838,7 @@ int runway_sfx_take_speech(runway_sfx *sfx, runway_sfx_frame *frame,
 int runway_sfx_event_pcm(runway_sfx *sfx, unsigned event_id,
                          const int8_t **pcm, size_t *length) {
     if (event_id >= 256u) return -1;
-    const runway_sfx_frame frame = {{{SFX_EVENT, (uint8_t)event_id, 0, 0, 0}}, 1};
+    const runway_sfx_frame frame = {{{SFX_EVENT, (uint8_t)event_id, 0, 0, 0, 0}}, 1};
     return render_commands(sfx, &frame, pcm, length, 0);
 }
 
@@ -948,7 +952,7 @@ static unsigned append_flag_sound_events(runway_sfx *sfx, runway_sfx_frame *merg
             if (event_has_playable_record(spans, cands[c]) &&
                 merged->count < RUNWAY_SFX_FRAME_LIMIT) {
                 merged->commands[merged->count++] =
-                    (runway_sfx_command){SFX_EVENT, (uint8_t)cands[c], 0, 0, 0};
+                    (runway_sfx_command){SFX_EVENT, (uint8_t)cands[c], 0, 0, 0, 0};
                 mapped = 1;
                 break;
             }

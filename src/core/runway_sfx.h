@@ -35,6 +35,7 @@
 
 typedef struct {
     uint8_t kind, bank, program, note, velocity;
+    uint16_t start_sample; /* 44.1 kHz stereo frames from this field's origin */
 } runway_sfx_command;
 
 typedef struct {
@@ -46,6 +47,7 @@ typedef struct {
 void runway_sfx_begin_frame(runway_sfx_frame *frame);
 void runway_sfx_end_frame(void);
 void runway_sfx_emit(unsigned id);
+void runway_sfx_emit_at(unsigned id, unsigned start_sample);
 void runway_sfx_emit_note(unsigned channel, unsigned note, unsigned velocity);
 void runway_sfx_emit_tone(unsigned bank, unsigned program, unsigned note, unsigned velocity);
 void runway_sfx_emit_joke(unsigned joke_index, unsigned part);

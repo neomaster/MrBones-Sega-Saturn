@@ -937,3 +937,18 @@ void stage_body_draw_pose(finale_body *b, const stage_body_pose *pose, uint8_t *
     }
     finale_body_draw_health(b, rgba, segments);
 }
+
+/* Rlaffmesh (0x294c00) sends a single distorted sprite with an opaque
+ * palette. VDP2 applies the beams after the needle covers the dial. */
+void stage_body_draw_meter(uint8_t *rgba, const int16_t xy[8],
+                           const stxtr_record *texture, const uint8_t palette[1024]) {
+    pixel corners[4];
+    uint32_t colors[256];
+    for (unsigned i = 0; i < 4; ++i)
+        corners[i] = (pixel){159 + xy[2*i], 111 + xy[2*i + 1]};
+    for (unsigned i = 0; i < 256; ++i) {
+        const uint8_t *c = palette + 4*i;
+        colors[i] = c[1] | (uint32_t)c[2] << 8 | (uint32_t)c[3] << 16;
+    }
+    quad(rgba, rgba, corners, texture, 0, 0, colors, NULL, BODY_OPAQUE);
+}

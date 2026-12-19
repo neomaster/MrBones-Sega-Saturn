@@ -25,6 +25,19 @@ static void play_cb(void *user, const int8_t *pcm, size_t length, unsigned rate)
     }
 }
 
+typedef struct {
+    const int16_t *pcm;
+    size_t frames;
+    unsigned rate;
+} stereo_capture;
+
+static void capture_stereo(void *user, const int16_t *pcm, size_t frames, unsigned rate) {
+    stereo_capture *capture = (stereo_capture *)user;
+    capture->pcm = pcm;
+    capture->frames = frames;
+    capture->rate = rate;
+}
+
 int main(void) {
     const char *disc = getenv("MB_DISC1");
     const char *man = getenv("MB_MANIFEST");
@@ -122,6 +135,23 @@ int main(void) {
         CHECK(s16 != NULL && s16_frames > 4000u);
         CHECK(runway_sfx_event_pcm16(&sfx, 0x18u, &s16, &s16_frames) == 0);
         CHECK(s16 != NULL && s16_frames > 4000u);
+        /* Scheduling must move both stereo channels, including pitch
+         * bends, without stretching the note or trimming its tail. */
+        {
+            int16_t *copy = malloc(2 * s16_frames * sizeof *copy);
+            CHECK(copy != NULL);
+            memcpy(copy, s16, 2 * s16_frames * sizeof *copy);
+            runway_sfx_frame delayed;
+            runway_sfx_begin_frame(&delayed);
+            runway_sfx_emit_at(0x18, 724);
+            runway_sfx_end_frame();
+            stereo_capture capture = {0};
+            CHECK(runway_sfx_dispatch_frame_s16(&sfx, &delayed, 0, capture_stereo, &capture) == 1);
+            CHECK(capture.frames == s16_frames + 724 && capture.rate == 44100);
+            for (unsigned i = 0; i < 724*2; ++i) CHECK(capture.pcm[i] == 0);
+            CHECK(!memcmp(capture.pcm + 724*2, copy, 2 * s16_frames * sizeof *copy));
+            free(copy);
+        }
         CHECK(sfx.bgm_is_seq == 1 && sfx.bgm_seq_bank == 2u && sfx.bgm_seq_song == 0u);
         {
             runway_sfx_bgm bgm;

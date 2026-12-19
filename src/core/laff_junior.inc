@@ -29,20 +29,45 @@ static void laff_spectator_pose(sidescrl_phase *phase, laff_spectator *s, unsign
     s->age = 0;
 }
 
+/* The object list follows construction order. New arrivals from the two
+ * seating rows are interleaved, even though the layout lists each row in
+ * full. Give each delay to the actor that actually calls RandomRange. */
+static void laff_audience_react(sidescrl_phase *phase) {
+    laff_junior *j = &phase->laff.junior;
+    unsigned order[sizeof j->spectators / sizeof j->spectators[0]];
+    unsigned count = 0;
+    for (unsigned i = 0; i < phase->laff.skel_count; ++i) {
+        const laff_spectator *s = &j->spectators[i];
+        if (!s->active) continue;
+        unsigned k = count++;
+        while (k && j->spectators[order[k - 1]].born > s->born) {
+            order[k] = order[k - 1];
+            --k;
+        }
+        order[k] = i;
+    }
+    unsigned first = 31;
+    for (unsigned k = 0; k < count; ++k) {
+        laff_spectator *s = &j->spectators[order[k]];
+        s->delay = 1u + laff_random(phase, 30);
+        if (s->delay < first) {
+            first = s->delay;
+            j->first_reaction = order[k];
+        }
+    }
+    /* The first spectator to finish 200 reaction ticks calls ChangeBrains.
+     * The other actors see the switch at their next ObjYield. */
+    if (count && j->reaction != 3) j->reaction_time += first + 1u;
+    j->reaction_pending = 0;
+}
+
 /* The 80 layout entries are not all live at once. Camera-relative activation
  * and retention ranges are calibrated from constructor calls and reaction
  * counts in the US replay. This matters for the next PickJoke random draw. */
 static void laff_audience_step(sidescrl_phase *phase, int camera) {
     laff_junior *j = &phase->laff.junior;
-    /* ChangeBrains is observed by the crowd on the next ObjYield.
-     * 294a7c, 294b1c, 294b9c each select a delay only on brain entry. */
-    if (j->reaction_pending) {
-        j->reaction_pending = 0;
-        for (unsigned i = 0; i < phase->laff.skel_count; ++i) {
-            laff_spectator *s = &j->spectators[i];
-            if (s->active) s->delay = 1u + laff_random(phase, 30);
-        }
-    }
+    /* 294a7c, 294b1c, 294b9c each select a delay only on brain entry. */
+    if (j->reaction_pending) laff_audience_react(phase);
     for (unsigned i = 0; i < phase->laff.skel_count; ++i) {
         laff_spectator *s = &j->spectators[i];
         int dx = phase->laff.skel_x[i] - camera;
@@ -51,12 +76,20 @@ static void laff_audience_step(sidescrl_phase *phase, int camera) {
             continue;
         }
         if (!s->active) {
+            /* Constructor bursts at 29484c recur on an eight-yield scan.
+             * Approximate the scan phase by accounting for the first
+             * stalled yield of each walk (see laff_junior_step). */
+            if ((phase->frames - phase->laff.good_jokes) % 8u) continue;
             /* CLaffSkel constructor 294898..2948d0. */
             s->active = 1;
+            s->born = phase->frames;
             s->flip = (int)(laff_random(phase, 65536u) & 1u);
             s->variant = laff_random(phase, 3);
             s->period = 120u + laff_random(phase, 120);
             laff_spectator_pose(phase, s, 0);
+            /* At InitJoke the loader has already advanced the idle clocks.
+             * Ten layout entries per tick, with Junior in the first slot. */
+            if (!phase->frames) s->age = 81u - (i + 1u) / 10u;
             s->delay = j->reaction_time ? 1u + laff_random(phase, 30) : 0;
         } else if (s->delay && !--s->delay) {
             laff_spectator_pose(phase, s, j->reaction);
@@ -65,10 +98,32 @@ static void laff_audience_step(sidescrl_phase *phase, int camera) {
         }
     }
     if (j->reaction != 3 && j->reaction_time && !--j->reaction_time) {
+        const laff_spectator *first = &j->spectators[j->first_reaction];
         j->reaction = 0;
         for (unsigned i = 0; i < phase->laff.skel_count; ++i) {
             laff_spectator *s = &j->spectators[i];
-            if (s->active) laff_spectator_pose(phase, s, 0);
+            if (!s->active) continue;
+            if (s->born < first->born || (s->born == first->born && i < j->first_reaction))
+                s->delay = 1;
+            else laff_spectator_pose(phase, s, 0);
+        }
+    }
+    /* CRender::Play (2a75e4) precedes the displayed VDP1 list by two
+     * retraces. Idle holds its third pose. Reactions loop fifteen poses. */
+    for (unsigned i = 0; i < phase->laff.skel_count; ++i) {
+        laff_spectator *s = &j->spectators[i];
+        if (!s->active) continue;
+        unsigned pose = s->age / 6u;
+        if (s->animation >= 0x29202c) pose = pose < 2 ? pose : 2;
+        else pose %= 15u;
+        /* A newly selected clip starts drawing on its first yield.
+         * Until then retain the previous leaf (including a held idle). */
+        unsigned slot = phase->frames % 3u;
+        if (s->born == phase->frames) {
+            s->submitted[0] = s->submitted[1] = s->submitted[2] = s->animation + 12u * pose;
+        } else {
+            s->submitted[slot] = s->age ? s->animation + 12u * pose
+                                         : s->submitted[(slot + 2u) % 3u];
         }
     }
 }
@@ -168,11 +223,19 @@ static void laff_meter_step(sidescrl_phase *phase) {
     if (!row) return;
     for (unsigned i = 0; i < phase->laff.joke_part && i < 6; ++i)
         if (!(layout_word(row + 16 + i * 20) & 4u)) ++progress;
-    if (phase->laff.walk && phase->laff.good_jokes < 8) progress = j->meter_parts;
+    /* The last joke releases the needle on the first exit step.
+     * Earlier jokes latch it until the walk to the next microphone ends. */
+    if ((phase->laff.walk && phase->laff.good_jokes < 8) ||
+        (!phase->laff.walk && phase->laff.good_jokes == 8)) progress = j->meter_parts;
     if (phase->laff.elapsed > layout_word(row + 20 + phase->laff.current * 20) + 90u)
         progress = 0;
     int delta = (int)(progress * (512u / j->meter_parts)) - j->needle;
     j->needle += delta / 16 ? delta / 16 : (delta > 0) - (delta < 0);
+    /* 2b6c98 updates both oscillators. The submitted angle reaches
+     * the display three frames after the source tick. */
+    unsigned tick = phase->frames - 1u;
+    j->meter_angle[tick & 3u] = (uint16_t)(j->needle +
+        j->sine[(tick * 32u) & 1023u] / 32 + j->sine[(tick * 41u) & 1023u] / 10);
 }
 
 static int laff_camera(const sidescrl_phase *phase) {
@@ -530,6 +593,12 @@ static int laff_junior_advance(sidescrl_phase *phase) {
 
 static int laff_junior_step(sidescrl_phase *phase) {
     laff_junior *j = &phase->laff.junior;
+    /* Keep the submitted world position paired with its texture even
+     * when PlayMacro changes both the clip and X on the same tick. */
+    unsigned slot = j->ticks & 1u;
+    j->clips[slot].frame = j->frame;
+    j->clips[slot].macro = j->macro;
+    j->clips[slot].world_x = j->world_x;
     int left = laff_camera(phase);
     laff_meter_step(phase);
     if (!j->ticks++) laff_random(phase, 3); /* pre-anchor ObjYield at t=-21 */
@@ -595,8 +664,8 @@ static const uint8_t *laff_sprite_pixels(const sidescrl_phase *phase, uint32_t a
     return NULL;
 }
 
-static void laff_sprite(sidescrl_phase *phase, uint32_t frame, int x, int y, int flip,
-                        const uint8_t *palette) {
+static void laff_render_sprite(sidescrl_phase *phase, uint32_t frame, int x, int y, int flip,
+                               const uint8_t *palette, unsigned scaled) {
     const uint8_t *row = overlay_at(phase, frame, 12);
     const uint8_t *obj = row ? overlay_at(phase, layout_word(row), 16) : NULL;
     const uint8_t *leaf = obj ? overlay_at(phase, layout_word(obj + 12), 28) : NULL;
@@ -610,23 +679,39 @@ static void laff_sprite(sidescrl_phase *phase, uint32_t frame, int x, int y, int
     int oy = (int16_t)layout_word(leaf);
     int left = x - (flip ? (int)w - ox : ox);
     int top = y - oy;
-    if (left >= (int)SCR_W || left + (int)w <= 0 || top >= (int)SCR_H || top + (int)h <= 0)
+    if (left >= (int)SCR_W || left + (int)(w + scaled) <= 0 ||
+        top >= (int)SCR_H || top + (int)(h + scaled) <= 0)
         return;
     const uint8_t *src = laff_sprite_pixels(phase, layout_word(leaf + 8), w, h, scratch);
     if (!src) return;
-    for (unsigned sy = 0; sy < h; ++sy) {
+    /* VDP1 CMDCTRL=1 includes both destination endpoints. At 1:1
+     * the span gains one pixel on each axis, repeating the centre
+     * texel. CMDCTRL=0 HUD textures keep their original dimensions. */
+    for (unsigned sy = 0; sy < h + scaled; ++sy) {
+        unsigned v = sy - (scaled && sy >= (h + 1u) / 2u);
         unsigned dy = (unsigned)(top + (int)sy);
         if (dy >= SCR_H) continue;
-        for (unsigned sx = 0; sx < w; ++sx) {
+        for (unsigned sx = 0; sx < w + scaled; ++sx) {
+            unsigned u = sx - (scaled && sx >= (w + 1u) / 2u);
             unsigned dx = (unsigned)(left + (int)sx);
             if (dx >= SCR_W) continue;
-            unsigned color = src[sy * w + (flip ? w - sx - 1u : sx)];
+            unsigned color = src[v * w + (flip ? w - u - 1u : u)];
             if (!color) continue;
             uint8_t *dst = phase->frame_rgba + (dy * SCR_W + dx) * 4u;
             memcpy(dst, palette + color * 4u + 1u, 3);
             dst[3] = 255;
         }
     }
+}
+
+static void laff_sprite(sidescrl_phase *phase, uint32_t frame, int x, int y, int flip,
+                        const uint8_t *palette) {
+    laff_render_sprite(phase, frame, x, y, flip, palette, 0);
+}
+
+static void laff_scaled_sprite(sidescrl_phase *phase, uint32_t frame, int x, int y, int flip,
+                               const uint8_t *palette) {
+    laff_render_sprite(phase, frame, x, y, flip, palette, 1);
 }
 
 /* The VDP2 scroll register lags behind the world-space controller.
@@ -641,22 +726,59 @@ static int laff_display_camera(const sidescrl_phase *phase) {
     return x > JR_ANCHOR_X ? x - JR_ANCHOR_X : 0;
 }
 
+/* CJunior::LaffBrain (29470c..294724) loads BluePalette1..4 before
+ * waiting for the current clip to end. Each stream writes seven tones
+ * into the crowd bank. Its trailing white entry is common to all four. */
+static const uint8_t *laff_audience_palette(const sidescrl_phase *phase, uint8_t *blue) {
+    const uint8_t *base = phase->palette + 2 * 1024;
+    const laff_junior *j = &phase->laff.junior;
+    if (j->reaction != 3 || j->reaction_pending) return base;
+    static const uint32_t streams[] = {0x285560, 0x285588, 0x2855b4, 0x2855e0};
+    memcpy(blue, base, 1024);
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *stream = overlay_at(phase, streams[i], 32);
+        if (!stream) return base;
+        unsigned index = layout_word(stream);
+        if (index < 0x200 || index > 0x2f9) return base;
+        for (unsigned k = 0; k < 7; ++k) {
+            const uint8_t *rgb = stream + 4u + k * 4u;
+            uint8_t *dst = blue + (index - 0x200u + k) * 4u;
+            dst[1] = rgb[3];
+            dst[2] = rgb[2];
+            dst[3] = rgb[1];
+        }
+    }
+    return blue;
+}
+
 static void laff_junior_draw(sidescrl_phase *phase) {
     const laff_junior *j = &phase->laff.junior;
     int left = laff_display_camera(phase);
+    uint8_t blue[1024];
+    const uint8_t *audience = laff_audience_palette(phase, blue);
     for (unsigned i = 0; i < phase->laff.skel_count; ++i) {
         const laff_spectator *s = &j->spectators[i];
-        int x = phase->laff.skel_x[i] - left;
+        /* 2948a4..2948b4 subtracts 0x800 world units for a mirrored
+         * spectator. VDP1 sets the origin to (159,111). */
+        int x = phase->laff.skel_x[i] - left - 1 + 2 * s->flip;
         if (!s->active || x < -40 || x >= (int)SCR_W + 40) continue;
-        /* The four idle clips hold their third pose. The response clips
-         * have fifteen poses each with six retraces per pose. */
-        unsigned pose = s->age / 6u;
-        if (s->animation >= 0x29202c) pose = pose < 2 ? pose : 2;
-        else pose %= 15u;
-        laff_sprite(phase, s->animation + 12u * pose, x, phase->laff.skel_y[i] - 1,
-                    s->flip, phase->palette + 2 * 1024);
+        uint32_t frame = s->submitted[(phase->frames + 1u) % 3u];
+        if (frame)
+            laff_scaled_sprite(phase, frame, x, phase->laff.skel_y[i] - 1,
+                               s->flip, audience);
     }
-    laff_sprite(phase, j->frame, j->world_x - left, j->y, 0, phase->palette + 3 * 1024);
+    /* Junior+0x48 reaches VDP1 two fields later. The first Cringe
+     * (2946b4) and the laugh loop (2946fc) submit their next texture
+     * one yield before the sound callback. Do not advance that callback. */
+    unsigned slot = j->ticks & 1u, recent = slot ^ 1u;
+    if (!j->clips[slot].frame || j->clips[recent].macro >= JR_LAUGH ||
+        (j->clips[slot].macro == j->first_cringe &&
+         j->clips[slot].macro == j->clips[recent].macro))
+        slot = recent;
+    uint32_t frame = j->clips[slot].frame;
+    int x = frame ? j->clips[slot].world_x : j->world_x;
+    laff_scaled_sprite(phase, frame ? frame : j->frame, x - left - 1, j->y, 0,
+                       phase->palette + 3 * 1024);
 }
 
 /* The three HUD layers share one pivot. Keep the bulb palette changes
@@ -667,10 +789,12 @@ static void laff_meter_draw(sidescrl_phase *phase) {
     const uint8_t *meters = overlay_at(phase, 0x2c4580, 24);
     const uint8_t *bulbs = overlay_at(phase, 0x2c4598, 36);
     if (!meters || !bulbs || parts < 2 || parts > 5) return;
-    laff_sprite(phase, layout_word(meters + parts * 4), 44, 206, 0, phase->palette + 1024);
     uint8_t lit[1024];
     memcpy(lit, phase->palette + 2 * 1024, sizeof lit);
-    for (unsigned i = 1; i <= phase->laff.good_jokes && i <= 8; ++i) {
+    /* 2b6cc4 changes the bulb palette at the next joke, or on victory. */
+    unsigned score = phase->laff.good_jokes;
+    if (phase->laff.walk && score && score < 8) --score;
+    for (unsigned i = 1; i <= score && i <= 8; ++i) {
         const uint8_t *stream = overlay_at(phase, layout_word(bulbs + i * 4), 36);
         if (!stream) continue;
         for (unsigned k = 0; k < 4; ++k) {
@@ -682,23 +806,20 @@ static void laff_meter_draw(sidescrl_phase *phase) {
         }
     }
     laff_sprite(phase, 0x26ea38, 44, 206, 0, lit);
-    /* Rlaffmesh (294c00) rotates a 128x128 indexed texture on a 64px
-     * square about the point (-115,91) in VDP1 local coordinates. */
+    laff_sprite(phase, layout_word(meters + parts * 4), 44, 206, 0, phase->palette + 1024);
+    /* Rlaffmesh (0x294c00) transforms corners about (-115,91).
+     * The SH-2 shift at 0x213ec4 rounds negative coordinates down. */
     const uint8_t *rec = overlay_at(phase, 0x2804d4, 16 + 128 * 128);
     if (!rec || layout_word(rec) != 0x00800080 || layout_word(rec + 12) != 0x56789abc) return;
-    int angle = j->needle + j->sine[(j->ticks * 32u) & 1023u] / 32 +
-                j->sine[(j->ticks * 41u) & 1023u] / 10;
-    int sn = j->sine[(unsigned)angle & 1023u], cs = j->sine[(unsigned)(angle + 256) & 1023u];
-    for (int y = -24; y <= 20; ++y) {
-        for (int x = -24; x <= 24; ++x) {
-            int sx = 64 + (cs * x + sn * y) / 128;
-            int sy = 64 + (cs * y - sn * x) / 128;
-            if ((unsigned)sx >= 128 || (unsigned)sy >= 128) continue;
-            unsigned idx = rec[16 + sy * 128 + sx];
-            if (!idx) continue;
-            uint8_t *dst = phase->frame_rgba + ((unsigned)(203 + y) * SCR_W + (unsigned)(45 + x)) * 4;
-            memcpy(dst, lit + idx * 4 + 1, 3);
-            dst[3] = 255;
-        }
+    unsigned angle = j->meter_angle[(phase->frames + 1u) & 3u];
+    int sn = j->sine[angle & 1023u], cs = j->sine[(angle + 256u) & 1023u];
+    int16_t xy[8];
+    for (unsigned i = 0; i < 4; ++i) {
+        int x = (i == 1 || i == 2) ? 32 : -32;
+        int y = i < 2 ? -32 : 32;
+        xy[2*i] = (int16_t)(-115 + ((cs*x - sn*y) >> 8));
+        xy[2*i + 1] = (int16_t)(91 + ((sn*x + cs*y) >> 8));
     }
+    stxtr_record texture = {128, 128, layout_word(rec + 4), rec + 16, 128 * 128};
+    stage_body_draw_meter(phase->frame_rgba, xy, &texture, lit);
 }
