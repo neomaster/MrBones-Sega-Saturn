@@ -37,6 +37,8 @@ typedef struct {
 } health_piece;
 typedef enum { MOTION_SUBMITTED, MOTION_FROM_BONES, MOTION_FROM_BOLT } motion_origin;
 
+typedef enum { BODY_STANDARD, BODY_OPAQUE, BODY_RINGS } body_blend;
+
 struct finale_body {
     const uint8_t *code, *texture;
     size_t code_size, texture_size;
@@ -46,6 +48,7 @@ struct finale_body {
     const stage_body_pose *world_pose;
     double camera_depth, root_xyz[3];
     unsigned ordered_frame;
+    body_blend blend;
     int heading;
     unsigned facing, hold;
     motion_origin pending_motion;
@@ -70,6 +73,11 @@ struct finale_body {
 
 uint8_t *finale_body_front_mask(finale_body *body) {
     return body ? body->nbg2_mask : NULL;
+}
+uint8_t *stage_body_ring_plane(finale_body *body) {
+    if (!body) return NULL;
+    body->blend = BODY_RINGS;
+    return body->backdrop;
 }
 uint8_t *ice_body_surface(finale_body *body) {
     return body ? body->backdrop : NULL;
@@ -318,13 +326,13 @@ static void sample(const finale_body *b, motion m, int index, unsigned fraction,
 }
 static void pose_value(const finale_body *b, int i, int out[3]) {
     const displayed_pose *pose = &b->visible;
-    unsigned sub = pose->count == 1u ? pose->ticks & 3u : 0u;
+    unsigned sub = b->world_pose || pose->count == 1u ? pose->ticks & 3u : 0u;
     sample(b, pose->players[0], i, sub, out);
     unsigned total = pose->players[0].weight;
     for (unsigned j = 1; j < pose->count; j++) {
         motion m = pose->players[j];
         int add[3];
-        sample(b, m, i, 0, add);
+        sample(b, m, i, b->world_pose ? b->world_pose->blend_tick & 3u : 0u, add);
         total += m.weight;
         /* BonesBuildHirearchyInterpolate (293B7E) takes the reciprocal
          * first and the signed high half of the angular product. ANoff
@@ -487,7 +495,8 @@ static void paint_texel(const uint8_t *backdrop, const uint8_t *front_mask, uint
     rgba[o + 3] = 255;
 }
 static void quad(const uint8_t *backdrop, uint8_t *rgba, const pixel p[4], const stxtr_record *t,
-                 unsigned wide, unsigned flip, const uint32_t colors[256], const uint8_t *front_mask, unsigned under_ice) {
+                 unsigned wide, unsigned flip, const uint32_t colors[256], const uint8_t *front_mask,
+                 body_blend blend) {
     int left = span(p[0], p[3]), right = span(p[1], p[2]), height = left > right ? left : right;
     for (int y = 0; y <= height; y++) {
         pixel a = edge_point(p[0], p[3], y, height), b = edge_point(p[1], p[2], y, height);
@@ -503,7 +512,8 @@ static void quad(const uint8_t *backdrop, uint8_t *rgba, const pixel p[4], const
             if (index) {
                 /* SPCTL=2000, CCCTL=0040, CCRSA..D = 0,4,...,28.
                  * All body faces cover the same VDP2 backdrop. */
-                unsigned back = under_ice ? 0u : 1u + 4u * (((wide ? index : 0x1000u) >> 11) & 7u);
+                unsigned back = blend == BODY_OPAQUE ? 0u : 1u + 4u * (((wide ? index : 0x1000u) >> 11) & 7u);
+                if (blend == BODY_RINGS && back == 9u) back = 7u;
                 /* SPCTL type 0. PRISA=0106, PRISB=0704. Selectors 1 and 2
                  * rank below NBG2 (priority 5). Banked mesh/ring words use 0. */
                 unsigned selector = wide ? index >> 14 : 0;
@@ -531,7 +541,7 @@ void finale_body_draw_ring(const finale_body *body, const uint8_t *backdrop, uin
     pixel p[4];
     for (unsigned i = 0; i < 4; ++i)
         p[i] = (pixel){159 + xy[2*i], 111 + xy[2*i + 1]};
-    quad(backdrop, rgba, p, texture, 0, 0, body->ring_colors, NULL, 0);
+    quad(backdrop, rgba, p, texture, 0, 0, body->ring_colors, NULL, BODY_STANDARD);
 }
 
 static void shape_draw(const finale_body *b, uint8_t *rgba, const layer *l, const transform *t,
@@ -589,7 +599,8 @@ static void shape_draw(const finale_body *b, uint8_t *rgba, const layer *l, cons
         int ac = pix[2].x - pix[0].x - ((uint16_t)(pix[2].y - 111) < (uint16_t)(pix[0].y - 111));
         int area = ab * (pix[2].y - pix[0].y) - ac * (pix[1].y - pix[0].y);
         if (strip || area >= 0)
-            quad(b->backdrop, rgba, pix, &tex, wide, (ctrl >> 4) & 3u, colors, b->nbg2_mask, b->ice_mode == 2u);
+            quad(b->backdrop, rgba, pix, &tex, wide, (ctrl >> 4) & 3u, colors, b->nbg2_mask,
+                 b->ice_mode == 2u ? BODY_OPAQUE : b->blend);
     }
 }
 static void order_layers(finale_body *b, const finale_sprite sprites[FINALE_SPRITES_MAX]) {
@@ -825,6 +836,15 @@ static int stage_pose(finale_body *b, const stage_body_pose *pose) {
         m->frame=next_frame(b,*m);
     b->visible.ticks=pose->tick;
     b->visible.count=1;
+    m->weight=255;
+    if (pose->blend_tracks && pose->blend_weight && pose->blend_weight < 255 &&
+        data(b,pose->blend_tracks,4*(b->joint_count+1))) {
+        motion guest={pose->blend_tracks,0,pose->blend_weight,0};
+        for(unsigned i=0;i<pose->blend_tick/4;++i) guest.frame=next_frame(b,guest);
+        m->weight=255-guest.weight;
+        b->visible.players[1]=guest;
+        b->visible.count=2;
+    }
     b->world_pose=pose;
     memset(b->joints,0,sizeof b->joints);
     skeleton(b,b->joints);
@@ -849,6 +869,9 @@ int stage_body_bind_scene(finale_body *b, const void *textures, size_t size,
     b->texture = textures;
     b->texture_size = size;
     b->camera_depth = depth;
+    /* LAFF's NBG1 beams are composited over opaque VDP1 words. VORTEX
+     * supplies the ring backdrop separately before any pieces are drawn. */
+    b->blend = BODY_OPAQUE;
     if (!body_health(b, health)) return 0;
     for (unsigned i = 0; i < 256; ++i) {
         const uint8_t *c = palette_rgba + 4*i;
@@ -870,14 +893,14 @@ void stage_body_draw_piece(finale_body *b, const stage_body_pose *pose, uint32_t
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t *row = data(b, piece + i * 28, 28);
         if (!row || !be32(row)) break;
-        int a[3] = {pose->rotation[0], pose->rotation[1], pose->rotation[2] + 128 * (int)i};
+        int a[3] = {pose->rotation[0], pose->rotation[1], pose->rotation[2] + pose->segment_turn * (int)i};
         transform t = rotation(b, a);
         for (unsigned j = 0; j < 3; ++j)
             for (unsigned k = 0; k < 3; ++k)
                 t.v[j][k] = floor(t.v[j][k] * pose->scale) / 256.;
         /* CAnyBone::Yeild 273322..2733ee. Segment 1 is anchored
          * at the object itself. Segment 0 extends from this anchor.
-         * Subsequent origins depend on the preceding link's offset. */
+         * Further links extend from the anchor at pos[1] and then pos[2]. */
         if (!i && word(b, piece + 28)) {
             memcpy(pos[1], pos[0], sizeof pos[0]);
             memcpy(t.xyz, pos[0], sizeof t.xyz);
@@ -887,7 +910,7 @@ void stage_body_draw_piece(finale_body *b, const stage_body_pose *pose, uint32_t
             rotate_point(&t, offset, pos[0]);
         }
         if (i && i < 3 && word(b, piece + 28 * (i + 1))) {
-            memcpy(t.xyz, pos[i - 1], sizeof t.xyz);
+            memcpy(t.xyz, pos[i], sizeof t.xyz);
             double offset[3];
             for (unsigned k = 0; k < 3; ++k)
                 offset[k] = (int32_t)be32(row + 4 + 4*k) / 65536.;
@@ -906,7 +929,7 @@ void stage_body_draw_pose(finale_body *b, const stage_body_pose *pose, uint8_t *
         order_layers(b, NULL);
         b->ordered_frame = frame;
     }
-    memcpy(b->backdrop, rgba, sizeof b->backdrop);
+    if (b->blend == BODY_STANDARD) memcpy(b->backdrop, rgba, sizeof b->backdrop);
     for (unsigned i = 0; i < b->layer_count; ++i) {
         const layer *face = &b->faces[b->draw_order[i]];
         if (word(b, b->config + 124 + face->joint * 4))

@@ -221,6 +221,7 @@ typedef struct {
     unsigned frames;
     unsigned audio_track;
     unsigned sfx_flags;
+    unsigned exit_sound_pending;
     unsigned hazard_hits;
     char status[160];
 } sidescrl_phase;
@@ -237,6 +238,8 @@ void sidescrl_phase_free(sidescrl_phase *phase);
 int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad);
 int sidescrl_phase_render(sidescrl_phase *phase);
 int sidescrl_phase_done(const sidescrl_phase *phase);
+/* Flush the one post-EndLevel field before changing the active sound bank. */
+void sidescrl_phase_finish_audio(sidescrl_phase *phase);
 unsigned sidescrl_phase_boss_remaining(const sidescrl_phase *phase);
 
 uint32_t batwood_piece(const sidescrl_phase *phase, unsigned mask);

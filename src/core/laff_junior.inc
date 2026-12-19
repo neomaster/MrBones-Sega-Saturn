@@ -208,7 +208,10 @@ static int laff_fragments_load(sidescrl_phase *p) {
     uint32_t config = p->initial.config;
     for (unsigned i = 0; i < LAFF_FRAGMENTS; ++i) {
         const uint8_t *row = laff_config(p, config);
-        if (!row || !layout_word(row + 8)) return -1;
+        if (!row) return -1;
+        uint32_t node = layout_word(row + 8);
+        if (node < 0x2c12b0u || (node - 0x2c12b0u) % 168u ||
+            (node - 0x2c12b0u) / 168u >= 21u) return -1;
         laff_fragment *f = &p->laff.junior.fragments[i];
         f->kind = layout_word(row + 12);
         for (unsigned k = 0; k < 6; ++k)
@@ -219,31 +222,56 @@ static int laff_fragments_load(sidescrl_phase *p) {
     return laff_config(p, config) ? 0 : -1;
 }
 
-/* Launch and rest coordinates relative to the grounded torso, measured
- * on the US opening hit. The stage's rear wall deflects the second arm.
- * The same local poses are used at every stage X and with every RNG seed. */
-static void laff_fall(laff_fragment *f, unsigned index, unsigned age) {
-    static const int start[][2] = {
-        {1113,96444}, {-2330,100098}, {-4112,84652}, {-2593,63663}, {1358,62776}, {-771,-1799}
-    };
+static void laff_sample_motion(const sidescrl_phase *p, stage_body_pose *pose, unsigned delay);
+
+/* The node in BoneOrder (+8) identifies the moving joint before the
+ * configuration changes. Read the submitted pose, not a fixed launch
+ * point from the first idle. The reference frame is the grounded torso. */
+static void laff_launch(sidescrl_phase *p, const uint8_t *row, laff_fragment *f) {
+    const uint8_t *cfg = overlay_at(p, layout_word(row), 72);
+    uint32_t node = layout_word(row + 8);
+    stage_body_pose pose = {0};
+    pose.config = layout_word(row);
+    pose.rotation[1] = 256;
+    pose.scale = 256;
+    pose.origin[1] = -(int32_t)layout_word(cfg + 68);
+    laff_sample_motion(p, &pose, 3);
+    int32_t pts[FINALE_BODY_JOINTS][3];
+    unsigned joint = (node - 0x2c12b0u) / 168u;
+    int count = stage_body_joints(p->scene_body, &pose, pts);
+    if (count > 0 && joint < (unsigned)count) {
+        f->x = pts[joint][0];
+        f->y = pts[joint][1];
+    }
+}
+
+/* Settle into the floor pivot with the short damping step observed
+ * on the rear arm. This is a fit to the landing, not the flight speed. */
+static void laff_slide(laff_fragment *f) {
+    f->vx = -f->x / 16 - 144;
+    f->vy = 788 - f->y / 16;
+    f->x += f->vx;
+    f->y += f->vy;
+}
+
+static void laff_fall(const sidescrl_phase *p, laff_fragment *f, unsigned index, unsigned age) {
     static const int rest[][2] = {
         {80996,3449}, {-8472,288}, {99799,8293}, {-9866,7122}, {129333,6235}, {-34250,8632}
     };
     if (!f->live) {
-        f->x = start[index][0];
-        f->y = start[index][1];
         f->vx = (13107 + 1966 * (int)index) * (index & 1 ? -1 : 1);
         f->vy = 14417;
         f->live = 1;
-        f->settled = f->arrived = 0;
+        f->settled = f->arrived = f->sliding = 0;
         return;
     }
     if (f->settled) {
         /* The spine and pelvis tip after 17 idle yields. Cooldown stops
          * on the tip and the second landing, unless attraction has already
          * taken control. A short cooldown can interrupt this second fall. */
-        if (f->kind != 4 && f->kind != 8) return;
         int rest_age = f->settled++;
+        if (f->sliding && rest_age == 1) f->y += 8192;
+        if (f->kind != 4 && f->kind != 8) return;
         if (rest_age == 18 || rest_age == 24) {
             if (age + 1 < f->attract) ++f->attract;
         } else if (rest_age >= 20 && rest_age < 24) {
@@ -251,13 +279,33 @@ static void laff_fall(laff_fragment *f, unsigned index, unsigned age) {
         } else if (rest_age == 25) f->y += 8192;
         return;
     }
+    /* A rear arm inside the boundary rebounds, but after walking it
+     * slides directly onto the floor. The last short step is a yield
+     * before OnFloorBrain moves the pivot up by half a unit (0x2000). */
+    int rear_wall = p->laff.world_x + f->x < -(int)p->initial.start_x * 1024;
+    if (f->sliding) {
+        if (f->y < -0x2200) {
+            laff_slide(f);
+            return;
+        }
+        f->vx = f->vy = 0;
+        f->settled = 1;
+        ++f->attract;
+        return;
+    }
     f->vx = f->vx * 220 >> 8;
-    if (f->x < -10240) f->x += 6553;
-    f->x += f->vx < -6554 && f->x >= -10240 ? -6554 : f->vx;
+    f->x += f->vx < -13107 ? -13107 : f->vx;
+    /* The left limit is aligned to the whole camera pixel. Test the
+     * candidate X before applying the 0x1999 inward push. */
+    if (f->x + p->laff.world_x % 1024 < -13 * 1024) f->x += 6553;
     if (f->y >= 165000) f->vy = -f->vy;
     if (f->y <= 1456) {
-        if (index == 1 && f->vy > -25000) {
+        if (index == 1 && rear_wall && f->vy < 0 && f->vy > -25000) {
             f->vy = -f->vy;
+        } else if (index == 1 && f->vy < 0) {
+            f->sliding = 1;
+            laff_slide(f);
+            return;
         } else if (index == 1 || (f->vy <= 6553 && f->vy >= -6553)) {
             f->x = rest[index][0];
             f->y = rest[index][1];
@@ -265,6 +313,8 @@ static void laff_fall(laff_fragment *f, unsigned index, unsigned age) {
             ++f->attract;
             return;
         } else {
+            f->rate_y = -f->rate_y;
+            f->rate_z = -f->rate_z;
             f->vy = (-f->vy * 100) >> 8;
             f->y += 13107;
             runway_sfx_emit(0x13);
@@ -297,6 +347,69 @@ static void laff_attract(laff_fragment *f, unsigned ticks, int lift) {
     }
 }
 
+/* CLaffriotAnyBone::LaffriotInAirBrain (2a683c) uses a 10.8 angular
+ * accumulator. A bounce reverses both rates, not the facing of the model.
+ * All links share one matrix until CanIConnect has accepted the piece. */
+static void laff_fragment_rotate(const laff_junior *j, laff_fragment *f,
+                                 unsigned age, unsigned drop, int rest_age) {
+    if (age < f->attract) {
+        int axial = f->kind == 4 || f->kind == 8;
+        int airborne = !f->settled || (axial && rest_age >= 19 && rest_age <= 23);
+        if (airborne) {
+            if (rest_age && age + 1 == f->attract) return;
+            f->angle_y = (f->angle_y + f->rate_y) & 0x3ffff;
+            f->angle_z = (f->angle_z + f->rate_z) & 0x3ffff;
+            f->yaw = f->angle_y >> 8;
+            f->roll = f->angle_z >> 8;
+            /* The first yield still presents the identity matrix. */
+            if (age != drop && rest_age != 19 && age + 1 < f->attract) {
+                f->rotation[1] = f->yaw;
+                f->rotation[2] = f->roll;
+            }
+        } else if (rest_age && age + 1 < f->attract) {
+            /* OnFloorBrain (2a5576..2a566a). The wobble restarts on landing. */
+            if (axial && (rest_age == 18 || rest_age == 24)) return;
+            unsigned step = (unsigned)(rest_age - 1);
+            f->yaw += 12;
+            f->roll = j->sine[(step * 128) & 1023u] >> 2;
+            f->rotation[1] = f->yaw;
+            f->rotation[2] = f->roll + 256;
+        }
+        return;
+    }
+    /* AttractBrain composes before increment on the rise (2a4f00),
+     * after increment during homing (2a514a). Waiting for a parent
+     * transfers half the signed roll rate to X (2a5234..2a52c8). */
+    if (f->arrived) {
+        f->rotation[0] += f->attract_spin / 2;
+        f->yaw += 20;
+    } else {
+        if (age - f->attract < 13) {
+            f->rotation[1] = f->yaw;
+            f->rotation[2] = f->roll;
+        }
+        f->yaw += 20;
+        f->roll += f->attract_spin;
+        if (age - f->attract < 13) return;
+    }
+    f->rotation[1] = f->yaw;
+    f->rotation[2] = f->roll;
+}
+
+static void laff_submit_fragments(sidescrl_phase *p) {
+    laff_junior *j = &p->laff.junior;
+    unsigned slot = p->frames % 4;
+    j->submitted[slot].config = p->body_config;
+    for (unsigned i = 0; i < LAFF_FRAGMENTS; ++i) {
+        const laff_fragment *f = &j->fragments[i];
+        j->submitted[slot].part[i].live = f->live;
+        if (!f->live) continue;
+        j->submitted[slot].part[i].x = f->x;
+        j->submitted[slot].part[i].y = f->y;
+        memcpy(j->submitted[slot].part[i].rotation, f->rotation, sizeof f->rotation);
+    }
+}
+
 static void laff_scatter_step(sidescrl_phase *p) {
     laff_junior *j = &p->laff.junior;
     if (!j->scatter) return;
@@ -311,14 +424,21 @@ static void laff_scatter_step(sidescrl_phase *p) {
         /* The opening pose dispatches on the odd yield, except for the
          * second arm. Once Bones has walked, launch and impulse share a yield. */
         int opening = p->laff.world_x == -(int)p->initial.start_x * 1024;
-        if (opening && (age & 1u)) laff_random(p, 1);
+        laff_fragment *f = &j->fragments[(age - 1) / 2];
+        if (!!(age & 1u) == opening) {
+            unsigned seed = laff_random(p, 65536u); /* 2a46b8, field +70 */
+            f->attract_spin = 16 + (int)(seed & 15u);
+            if (seed & 0x1000) f->attract_spin = -f->attract_spin;
+        }
         if (!(age & 1u)) {
-            if (!opening) laff_random(p, 1);
-            laff_fragment *f = &j->fragments[age/2 - 1];
             /* 2a67a4 and 2a68aa. Count active physics ticks only. */
             unsigned cooldown = 60 + (laff_random(p, 65536u) & 15u);
             f->attract = age + cooldown + 2;
-            laff_random(p, 0x2000);
+            f->angle_y = 0;
+            f->angle_z = 0x8000;
+            f->rate_y = 0x1000;
+            f->rate_z = 0x1000 + (int)laff_random(p, 0x2000);
+            memset(f->rotation, 0, sizeof f->rotation);
         }
         if (opening ? age == 4 || ((age & 1u) && age != 3) : !(age & 1u)) runway_sfx_emit(0x0d);
     }
@@ -329,9 +449,20 @@ static void laff_scatter_step(sidescrl_phase *p) {
         laff_fragment *f = &j->fragments[i];
         unsigned drop = 3 + i*2;
         if (age < drop || (age > drop && !f->live)) continue;
-        if (age == drop) p->body_config = layout_word(row + 4);
-        if (age < f->attract) laff_fall(f, i, age);
-        else if (!f->arrived) laff_attract(f, age - f->attract, j->lift);
+        if (age == drop) {
+            laff_launch(p, row, f);
+            p->body_config = layout_word(row + 4);
+        }
+        int rest_age = age == drop ? 0 : f->settled;
+        if (age < f->attract) {
+            if (!rest_age || age + 1 < f->attract) laff_fall(p, f, i, age);
+        } else if (!f->arrived) laff_attract(f, age - f->attract, j->lift);
+        if (f->arrived) {
+            int upper = f->kind == 2 || f->kind == 8;
+            f->x = upper ? 0 : -1024;
+            f->y = j->lift + (upper ? 30720 : -512);
+        }
+        laff_fragment_rotate(j, f, age, drop, rest_age);
         if (next || !f->arrived) continue;
         for (unsigned slot = 16; slot <= 28; slot += 12) {
             if (layout_word(row + slot) != f->model) continue;

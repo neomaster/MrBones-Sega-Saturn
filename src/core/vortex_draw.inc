@@ -11,8 +11,11 @@ static int vortex_ring_dot(const sidescrl_phase *p, unsigned x, unsigned y) {
 static void vortex_draw_wave(sidescrl_phase *p, const vortex_ring *r,
                              unsigned age, const uint8_t *const *rings) {
     const uint8_t *anim = overlay_at(p, 0x261240, 16 * 12);
-    if (!anim || age < 5 || age >= 542 || !r->mask) return;
-    unsigned tick = (age - 2) % (16 * 3);
+    if (!anim || age < 5 + r->yield_delay || age >= 542 || !r->mask) return;
+    /* Position and the animation callback sample different sides of
+     * CreateWave's yield. Keep glass hit timing on the level clock. */
+    age -= r->yield_delay;
+    unsigned tick = (age - 2 - r->yield_delay) % (16 * 3);
     for (unsigned i = 0; i < 16; ++i, anim += 12) {
         unsigned hold = layout_word(anim + 4);
         if (tick < hold) break;
@@ -38,7 +41,7 @@ static void vortex_draw_wave(sidescrl_phase *p, const vortex_ring *r,
     int prior = 60 + ((int)age - 5) / 2;
     int scale = size * size * size >> 16;
     int radius = (prior * prior * prior >> 16) * VORTEX_TURN / 460;
-    int angle = r->angle + (int)r->speed * 1024;
+    int angle = r->angle + (int)r->speed * (2 + (int)r->yield_delay) * 512;
     /* Loader 0x2061fc / 0x2078c0. Truncate anchor and size separately
      * before projecting both inclusive endpoints with signed shifts. */
     int proj = -(int)p->projection_px;
@@ -74,14 +77,15 @@ static void vortex_draw_wave(sidescrl_phase *p, const vortex_ring *r,
 
 /* CBlueHead (0x282b1c) passes _BlueHeadAnim_3D to CRender. Unlike the
  * embedded glass textures, these frames use 04STXT addresses and bank 0. */
-static void vortex_draw_blue_head(sidescrl_phase *p, const uint8_t *const *rings) {
-    const vortex_state *v = &p->vortex;
-    if (v->blue_collected || !p->textures || v->ticks < 2) return;
-    const uint8_t *anim = overlay_at(p, 0x232454, 9 * 12);
+static void vortex_blue_sprite(sidescrl_phase *p, const uint8_t *const *rings,
+                               uint32_t table, unsigned tick, int cx, int cy) {
+    int projected = table == 0x232454u;
+    unsigned count = table == 0x23262cu ? 7u : 9u;
+    const uint8_t *anim = overlay_at(p, table, count * 12);
     if (!anim) return;
     unsigned hold = layout_word(anim + 4);
     if (!hold) return;
-    unsigned frame = ((v->ticks - 2) / hold) % 9;
+    unsigned frame = (tick / hold) % count;
     const uint8_t *shape = overlay_at(p, layout_word(anim + 12 * frame), 16);
     const uint8_t *sprite = shape ? overlay_at(p, layout_word(shape + 12), 12) : NULL;
     if (!sprite) return;
@@ -93,23 +97,28 @@ static void vortex_draw_blue_head(sidescrl_phase *p, const uint8_t *const *rings
     int w = (int)(layout_word(bitmap) >> 16), h = (int)(layout_word(bitmap) & 65535u);
     int ax = (int)(layout_word(sprite) >> 16), ay = (int)(layout_word(sprite) & 65535u);
     if (!w || !h || w > 512 || h > 256 || ax > w || ay > h ||
-        layout_word(bitmap + 4) != 1 || (layout_word(bitmap + 8) >> 16) * 4u != (unsigned)(w*h) ||
+        layout_word(bitmap + 4) != (table == 0x23262cu ? 2u : 1u) ||
+        (layout_word(bitmap + 8) >> 16) * 4u != (unsigned)(w*h) ||
         p->textures_size - off - 16 < (unsigned)(w*h)) return;
 
     /* Loader 0x207ce4 builds -65536 / depth, indexed by the camera-relative
      * 8.8 Z at 0x2078c0. Camera Z is -10 units in this scene. */
-    int depth = (0xa0000 + v->blue_z) >> 8;
-    if (depth <= 0) return;
-    int proj = -65536 / depth;
-    int dx = (ax * proj) >> 6, dy = (ay * proj) >> 6;
-    int dw = 1 - dx - (((w - ax) * proj) >> 6);
-    int dh = 1 - dy - (((h - ay) * proj) >> 6);
+    int dx = -ax, dy = -ay, dw = w, dh = h;
+    if (projected) {
+        int depth = (0xa0000 + p->vortex.blue_z) >> 8;
+        if (depth <= 0) return;
+        int proj = -65536 / depth;
+        dx = (ax * proj) >> 6;
+        dy = (ay * proj) >> 6;
+        dw = 1 - dx - (((w - ax) * proj) >> 6);
+        dh = 1 - dy - (((h - ay) * proj) >> 6);
+    }
     for (int y = 0; y < dh; ++y) {
-        unsigned py = (unsigned)(111 + dy + y);
+        unsigned py = (unsigned)(cy + dy + y);
         if (py >= SCR_H) continue;
         int row = (2*y + 1) * h / (2*dh);
         for (int x = 0; x < dw; ++x) {
-            unsigned px = (unsigned)(159 + dx + x);
+            unsigned px = (unsigned)(cx + dx + x);
             if (px >= SCR_W) continue;
             int col = (2*x + 1) * w / (2*dw);
             unsigned dot = bitmap[16 + row*w + col];
@@ -121,6 +130,47 @@ static void vortex_draw_blue_head(sidescrl_phase *p, const uint8_t *const *rings
                 dst[k] = (uint8_t)((head[k] * 31 + bg[k]) >> 5);
         }
     }
+}
+
+static void vortex_draw_blue_head(sidescrl_phase *p, const uint8_t *const *rings) {
+    const vortex_state *v = &p->vortex;
+    if (!p->textures || v->ticks < 2) return;
+    unsigned tick = v->ticks - 2;
+    if (!v->blue_tick || tick <= v->blue_tick) {
+        vortex_blue_sprite(p, rings, 0x232454, tick, 159, 111);
+        return;
+    }
+    /* BuzzTheHealthBar (282d30) switches to screen coordinates in 8.8.
+     * Reconstruct the flight from the contact tick, so pauses and repeated
+     * renders cannot advance it. The last sparkle lives for ten yields. */
+    unsigned age = tick - v->blue_tick;
+    if (age >= 130) return;
+    int x = 0, y = 0, vx = 0x400, vy = 0x400;
+    for (unsigned i = 1; i <= age && i <= 120; ++i) {
+        /* An early pickup still receives 08010007 from 2747fa until Z
+         * reaches the plane. 282c66 writes XYZ, preserving the animation
+         * and the two velocity accumulators in BuzzTheHealthBar. */
+        if (v->blue_tick + i - 1 <= v->blue_floor) x = y = 0;
+        vx += (0x5c00 - x) / 32;
+        vy += (0x6400 - y) / 8;
+        if (vx > 0x400) vx = 0x400;
+        if (vx < -0x400) vx = -0x400;
+        if (vy > 0x433) vy = 0x433;
+        if (vy < -0x433) vy = -0x433;
+        x += vx;
+        y += vy;
+        /* 282dd0 tests the low three clock bits. At the US sound-load
+         * anchor the Saturn counter is 331. CBlueSparkle::Brain: 282f4c. */
+        if (!((331u + v->blue_tick + i - 1) & 7u) && age - i < 10)
+            vortex_blue_sprite(p, rings, 0x23262c, age - i + 1,
+                               159 + (x >> 8), 111 - (y >> 8));
+    }
+    /* Disappear (282e24) keeps the last horizontal position. */
+    for (unsigned i = 120; i < age; ++i) {
+        if (y > 0x77ff) return;
+        y += 0x400;
+    }
+    vortex_blue_sprite(p, rings, 0x232214, age, 159 + (x >> 8), 111 - (y >> 8));
 }
 
 static void vortex_draw(sidescrl_phase *p) {
@@ -138,6 +188,7 @@ static void vortex_draw(sidescrl_phase *p) {
     int nc, s;
     vortex_xy(-3 * (int)(v->ticks & 1023u) * 256, 256, &nc, &s);
     int a = (-nc * 176) >> 6, b = (-s * 176) >> 6, d = (s * 176) >> 6;
+    uint8_t *under = stage_body_ring_plane(p->scene_body);
     uint8_t *dst = p->frame_rgba;
     for (unsigned y = 0; y < SCR_H; ++y) {
         int u = 256 * 1024 - 160 * a + ((int)y - 111) * b;
@@ -146,7 +197,14 @@ static void vortex_draw(sidescrl_phase *p) {
             unsigned dot = amap[((w >> 10) & 255) * 512 + ((u >> 10) & 511)];
             const uint8_t *grey = p->palette + 4*(256 + dot) + 1;
             int index = vortex_ring_dot(p, x, y);
+            /* The palette cycle takes effect on the last visible scanline. */
+            if (y + 1 == SCR_H && !(v->ticks & 1u) && index) index = index == 1 ? 255 : index - 1;
             const uint8_t *bg = rings[index];
+            if (under) {
+                memcpy(under, bg, 3);
+                under[3] = 255;
+                under += 4;
+            }
             for (int k = 0; k < 3; ++k)
                 dst[k] = index ? (uint8_t)((grey[k] * 26 + bg[k] * 6) >> 5) : grey[k];
             dst[3] = 255;

@@ -15,13 +15,13 @@ typedef struct {
 } vortex_order;
 
 typedef struct {
-    unsigned state, kind, index, timer;
-    int angle, radius, scale, spin[3];
+    unsigned state, kind, index, timer, start_delay;
+    int angle, radius, scale, spin[3], depth;
 } vortex_piece;
 
 typedef struct {
     int x, y;
-    unsigned kind, spawn_frame;
+    unsigned kind, spawn_frame, yield_delay;
     int cleared;
     unsigned sectors, speed, mask;
     int angle, radius, scale;
@@ -47,6 +47,8 @@ typedef struct {
         int angle, radius, scale;
     } display[4];
     int exit_unlocked;
+    unsigned blue_tick; /* first CBlueHead contact, before the VDP1 delay */
+    unsigned blue_floor; /* last position message while descending */
 } vortex_state;
 
 #endif

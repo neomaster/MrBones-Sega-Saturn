@@ -1037,7 +1037,9 @@ static int load_opt(cdimage *cd, const char *iso_dir, const char *file,
 }
 
 #include "laff.inc"
+#include "laff_pose.inc"
 #include "vortex.inc"
+#include "vortex_pose.inc"
 
 int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir) {
     unsigned i;
@@ -1586,6 +1588,12 @@ static void sidescrl_end_sound(const sidescrl_phase *phase, unsigned lost) {
     runway_sfx_emit((phase->body_config ? 0x17u : 0x18u) + lost);
 }
 
+void sidescrl_phase_finish_audio(sidescrl_phase *phase) {
+    if (!phase || !phase->exit_sound_pending) return;
+    runway_sfx_emit(phase->exit_sound_pending);
+    phase->exit_sound_pending = 0;
+}
+
 int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
     uint32_t held;
     int32_t prev_ax;
@@ -1614,17 +1622,27 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
     if (phase->laff.enabled || phase->vortex.enabled) {
         if (phase->laff.enabled) {
             laff_controller_step(phase, pad);
+            laff_pose_update(phase);
+            laff_submit_fragments(phase);
             phase->laff.positions[phase->frames % 5u] = phase->laff.world_x;
         } else {
             vortex_controller_step(phase, pad);
+            vortex_capture_depths(phase);
             phase->bones_x = (uint32_t)phase->actor.x * UNITS_PER_PIXEL;
             phase->bones_y = (uint32_t)phase->actor.y * UNITS_PER_PIXEL;
             phase->body_config = phase->vortex.order[phase->vortex.config].config;
         }
         if (phase->skel.died) {
             phase->state = SIDESCRL_ST_LOST;
-            runway_sfx_emit(0x19);
-        } else if (!sidescrl_phase_boss_remaining(phase)) phase->state = SIDESCRL_ST_FINISHED;
+            /* The loader plays the defeat cue on the next field. Preserve
+             * the last impact and the exact EndLevel tick in both stages. */
+            phase->exit_sound_pending = 0x19;
+        } else if (!sidescrl_phase_boss_remaining(phase)) {
+            phase->state = SIDESCRL_ST_FINISHED;
+            /* 0x267758 runs one field after 0x27466e. LAFF instead
+             * executes 0x29525c on the same field as WonStageBrain. */
+            if (phase->vortex.enabled) phase->exit_sound_pending = 0x18;
+        }
         snprintf(phase->status, sizeof phase->status, "%s %s parts=%u jokes=%u hits=%u",
                  phase->stage_name, phase->skel.died ? "lost" :
                  phase->state == SIDESCRL_ST_FINISHED ? "finished (EndLevel win)" : "playing",

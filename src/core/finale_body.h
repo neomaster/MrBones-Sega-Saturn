@@ -37,6 +37,10 @@ typedef struct {
     int origin[3], rotation[3], post_rotation[3], scale;
     unsigned tick;
     uint32_t config, tracks;
+    /* Optional guest motion, independently clocked and weighted out of 255. */
+    uint32_t blend_tracks;
+    unsigned blend_tick, blend_weight;
+    int segment_turn; /* CVBone advances each link. CAnyBone shares one matrix. */
 } stage_body_pose;
 finale_body *stage_body_load_joints(const void *code, size_t size, uint32_t init,
                                     uint32_t next_key, uint32_t loop_key);
@@ -44,6 +48,8 @@ int stage_body_joints(finale_body *body,const stage_body_pose *pose,
                       int32_t points[FINALE_BODY_JOINTS][3]);
 int stage_body_bind_scene(finale_body *body, const void *textures, size_t size,
                           const uint8_t palette_rgba[4096], uint32_t health, double depth);
+/* VORTEX blends VDP1 texels against the ring plane alone. */
+uint8_t *stage_body_ring_plane(finale_body *body);
 void stage_body_draw_piece(finale_body *body, const stage_body_pose *pose, uint32_t piece,
                            uint8_t *rgba);
 void stage_body_draw_pose(finale_body *body, const stage_body_pose *pose, uint8_t *rgba,

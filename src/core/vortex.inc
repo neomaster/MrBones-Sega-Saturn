@@ -67,6 +67,10 @@ static int vortex_load(sidescrl_phase *phase, const uint8_t *code, size_t size) 
         if (layout_word(row + 4) != 0x283314 || layout_word(row + 28) != (i == 16 ? 2u : 0u))
             return -1;
         r->spawn_frame = layout_word(row + 36);
+        /* CreateWave (0x2838f8) crosses a retrace in the second half
+         * of the wave list. Measured at the producer, not at Connect:
+         * 1920, 2161, 2401, 2641. The restart timer stays independent. */
+        r->yield_delay = i > 8 && i < 16;
         r->speed = layout_word(row + 40);
         r->sectors = layout_word(row + 44) & 0x7fffu;
         if (r->speed > 3 || r->spawn_frame > 65535 ||
@@ -137,9 +141,12 @@ static void vortex_detach(vortex_state *v, unsigned index) {
     p->radius = VORTEX_TURN;
     p->scale = 450;
     p->index = index;
-    p->spin[0] = 0x380;
-    p->spin[1] = ((v->angle >> 8) + 0x300) & 1023;
-    p->spin[2] = 0;
+    p->spin[0] = p->spin[1] = p->spin[2] = 0;
+    p->depth = 0;
+    /* Hit_GenericVortex creates a new CVBone after the actor pass.
+     * Its Hanging task starts two yields after creation (0x27499a,
+     * 0x28435c). The CBreaker batch already skips the split pass. */
+    p->start_delay = v->broken ? 2u : 0u;
     p->timer = 0;
     v->config = row->previous;
 }
@@ -151,29 +158,50 @@ static int vortex_next(const vortex_state *v, unsigned kind) {
     return -1;
 }
 
-/* 0x26895c, squared distances after quantizing relative positions to 8.8.
- * The tunnel uses an angled spine. Approximate BneSM's animated position
- * by its median local offset in the isolated Ymir right-joints run. Rotate
- * by the same Rx(-128) * Ry(angle - 256) as LevelSpecificState_Brain. */
-static int vortex_contact(const vortex_state *v, int angle, int radius, int z, int tolerance) {
-    int ax, ay, bx, by;
-    vortex_xy(v->angle, v->radius, &ax, &ay);
-    vortex_xy(angle, radius, &bx, &by);
-    int dx = (ax - bx) >> 8, dy = (ay - by) >> 8, dz = -z >> 8;
-    int distance = dx*dx + dy*dy + dz*dz;
-    if (distance < 3000) return 1;
-    if (distance >= 0x35b60 + tolerance) return 0;
-    double theta = (v->angle >> 8) * (6.2831853071795864769 / 1024.0);
-    double c = cos(theta), s = sin(theta);
-    double rx = 2019*s + 11997*c, rz = 2019*c - 11997*s;
-    double scale = v->scale / 256.0;
-    dx = (ax + (int)(scale * rx) - bx) >> 8;
-    dy = (ay + (int)(scale * (5745 + rz) / sqrt(2.0)) - by) >> 8;
-    dz = ((int)(scale * (rz - 5745) / sqrt(2.0)) - z) >> 8;
-    return dx*dx + dy*dy + dz*dz < tolerance + 2000;
+/* BonesObjHitChk (0x26895c) rejects by root distance before testing the
+ * head, mid spine, lower legs, feet and forearms. All distances use 8.8
+ * coordinates; the body pose at the time of contact leads VDP1 display. */
+static int vortex_distance(const int32_t *joint, int x, int y, int z) {
+    int dx = (joint[0] - x) >> 8, dy = (joint[1] - y) >> 8, dz = (joint[2] - z) >> 8;
+    return dx*dx + dy*dy + dz*dz;
 }
 
-static void vortex_part_step(vortex_state *v, vortex_piece *p) {
+static int vortex_contact(sidescrl_phase *phase, int angle, int radius, int z, int tolerance) {
+    const vortex_state *v = &phase->vortex;
+    int x, y;
+    vortex_xy(angle, radius, &x, &y);
+    stage_body_pose pose = {0};
+    /* BonesPos uses the radius submitted before InputTranslate. The
+     * anchor advances in angle before CBlueHead and CVBone run. */
+    vortex_xy(v->angle, v->display[(v->ticks - 1u) % 4u].radius, &pose.origin[0], &pose.origin[1]);
+    int root = vortex_distance(pose.origin, x, y, z);
+    if (root < 3000) return 1;
+    if (root >= 0x35b60 + tolerance) return 0;
+    pose.config = v->order[v->config].config;
+    pose.tracks = 0x257d48u;
+    pose.tick = v->ticks - 2u;
+    pose.rotation[0] = 0x380;
+    pose.rotation[1] = ((v->angle >> 8) + 0x300) & 1023;
+    pose.scale = v->scale;
+    int32_t world[FINALE_BODY_JOINTS][3];
+    if (!stage_body_joints(phase->scene_body, &pose, world)) return 0;
+    static const unsigned tests[] = {5, 2, 12, 19, 13, 20, 9, 16};
+    for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; ++i) {
+        unsigned joint = tests[i];
+        if (i >= 2 && !layout_word((const uint8_t *)phase->code +
+            (pose.config - 0x232000u) + 124u + joint * 4u)) continue;
+        int offset = joint == 12 || joint == 19 ? 3000 : 2000;
+        if (vortex_distance(world[joint], x, y, z) < tolerance + offset) return 1;
+    }
+    return 0;
+}
+
+static void vortex_part_step(sidescrl_phase *phase, vortex_piece *p) {
+    vortex_state *v = &phase->vortex;
+    if (p->start_delay) {
+        --p->start_delay;
+        return;
+    }
     switch (p->state) {
     case VORTEX_HANG: /* 0x28435c */
     case VORTEX_CENTER: /* 0x283f6c */
@@ -227,13 +255,18 @@ static void vortex_part_step(vortex_state *v, vortex_piece *p) {
         p->spin[1] += 32;
         p->angle = vortex_wrap(p->angle - 682);
         p->radius = p->scale * VORTEX_TURN / 450;
-        if (p->scale >= 401 && vortex_contact(v, p->angle, p->radius, 0, 0x14ccc)) {
+        if (p->scale >= 401 && vortex_contact(phase, p->angle, p->radius, p->depth, 0x14ccc)) {
             p->state = VORTEX_ATTRACT;
             p->timer = 0;
         }
         break;
     case VORTEX_ATTRACT: { /* 0x283dd0 */
         int next = vortex_next(v, p->kind);
+        /* AttractVortexBrain (0x283edc) moves the detached joint in Z. */
+        int step = -p->depth / 8;
+        p->depth += step > 0x1999 ? 0x1999 : step < -0x1999 ? -0x1999 : step;
+        p->spin[1] += 16;
+        p->spin[2] += 32;
         if (next >= 0) {
             /* CAnyBone::Connect queues pSetConfigAfterYeild, then yields. */
             p->state = VORTEX_CONNECT;
@@ -273,8 +306,8 @@ static void vortex_glass_step(sidescrl_phase *phase) {
 
     for (unsigned i = 0; i + 1 < v->ring_count; ++i) {
         vortex_ring *r = &v->rings[i];
+        if (r->spawn_frame + r->yield_delay == time) v->trigger = 1;
         if (r->spawn_frame == time) {
-            v->trigger = 1;
             r->cleared = 0;
             r->mask = r->sectors;
             r->angle = vortex_wrap(offset[v->wave_number % 7] * 256 -
@@ -299,12 +332,19 @@ static void vortex_glass_step(sidescrl_phase *phase) {
         r->radius = r->scale * VORTEX_TURN / 460;
         r->scale = size * size * size / 65536;
         if (r->scale < 409 || r->scale > 511) continue;
+        unsigned hits = 0;
         for (unsigned j = 0; j < 15; ++j) {
             if (!((r->mask >> j) & 1u)) continue;
             if (age == 482) runway_sfx_emit(46);
-            if (!vortex_contact(v, r->angle + (int)j*0x4000, r->radius, 0, 0x16666)) continue;
+            if (!vortex_contact(phase, r->angle + (int)j*0x4000, r->radius, 0, 0x16666)) continue;
             r->mask &= ~(1u << j);
-            runway_sfx_emit(26);
+            ++hits;
+        }
+        /* CheckForBonesHit posts the wave first (0x283506). The new
+         * CRedPoof tasks then run (0x283234), followed by one reaction
+         * at Hit_GenericVortex (0x274968), even for simultaneous hits. */
+        if (hits) {
+            for (unsigned j = 0; j < hits; ++j) runway_sfx_emit(26);
             if (v->hit_timeout) continue;
             v->hit_timeout = 60;
             ++phase->hazard_hits;
@@ -328,12 +368,6 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
     v->display[slot].radius = v->radius;
     v->display[slot].scale = v->scale;
     ++v->ticks;
-    /* CBlueHead::Brain (0x282c94), centre pickup descends along Z. */
-    if (!v->blue_collected && v->ticks > 4 && vortex_contact(v, 0, 0, v->blue_z, 4000)) {
-        v->blue_collected = 1;
-        runway_sfx_emit(23);
-        runway_skel_add(&phase->skel, RUNWAY_SKEL_MAX);
-    }
     int turn = v->velocity;
     vortex_control(v, v->ticks >= 4 ? v->delayed_held : 0, v->delayed_pressed);
     /* Joypad tasks consume alternating controller reports in the NTSC
@@ -355,14 +389,24 @@ static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad)
     }
     if (v->ticks >= 4 && v->blue_z > 0 && !v->ending && v->hit_timeout <= 49 && v->ticks != 59)
         v->blue_z -= 1966;
+    /* CBlueHead::Brain (0x282c94), centre pickup descends along Z. */
+    if (!phase->skel.died && !v->blue_collected && v->ticks > 4 &&
+        vortex_contact(phase, 0, 0, v->blue_z, 4000)) {
+        v->blue_collected = 1;
+        v->blue_tick = v->ticks;
+        runway_sfx_emit(23);
+    }
+    /* BuzzTheHealthBar yields during the flight. BonesAddSkeletism
+     * (0x282ce2) follows it, while the pickup sound precedes it. */
+    if (v->blue_collected && v->ticks - v->blue_tick == 120 && !phase->skel.died)
+        runway_skel_add(&phase->skel, RUNWAY_SKEL_MAX);
     vortex_project(v->angle, v->radius, &phase->actor.x, &phase->actor.y);
     if (v->hit_timeout) --v->hit_timeout;
     if (v->ticks <= 59 || phase->skel.died) return;
-    int complete = v->broken && !v->config && v->restored == 6;
-    for (unsigned i = 0; i < v->parts_count; ++i) vortex_part_step(v, &v->pieces[i]);
+    for (unsigned i = 0; i < v->parts_count; ++i) vortex_part_step(phase, &v->pieces[i]);
     /* LevelSpecificState_Brain / TryEndingVortexLevel (0x27487a, 0x27457c).
      * Recheck the full configuration after the 70 yields. */
-    if (!complete) {
+    if (!v->broken || v->config || v->restored != 6) {
         v->ending = 0;
         v->scale = 450;
         return;

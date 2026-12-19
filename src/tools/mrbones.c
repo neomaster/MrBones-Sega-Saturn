@@ -294,6 +294,21 @@ static void maybe_play_sfx(void) {
     g_sfx_frame.count = 0;
 }
 
+static void finish_laff_audio(const stage_runner *stage) {
+    if (!g_sfx.laff_joke_count) return;
+    if (!stage->sidescrl_live || stage->sidescrl.state == SIDESCRL_ST_ABORTED) {
+        host_audio_stop_sfx();
+        return;
+    }
+    /* The mixer owns copies of its one-shots. Release only the voice and
+     * the bank after dispatch so the next load cannot cancel the end cue. */
+    host_audio_set_speech(NULL, 0);
+    if (!stage->sidescrl.exit_sound_pending) {
+        runway_sfx_free(&g_sfx);
+        g_sfx_ok = 0;
+    }
+}
+
 static void step_stage_with_audio(stage_runner *stage, const saturn_pad *pad) {
     runway_sfx_begin_frame(&g_sfx_frame);
     stage_runner_step(stage, pad);
@@ -304,7 +319,7 @@ static void step_stage_with_audio(stage_runner *stage, const saturn_pad *pad) {
         if (paused) return;
     }
     maybe_play_sfx();
-    if (g_sfx.laff_joke_count && stage_runner_done(stage)) host_audio_stop_sfx();
+    if (stage_runner_done(stage)) finish_laff_audio(stage);
 }
 
 static void load_sfx_bank(const char *iso_dir) {
@@ -956,6 +971,15 @@ static LRESULT CALLBACK wndproc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             update_window_title(window, g_title, 0);
             if (menu_phase_done(g_menu) && g_menu->state == MENU_ST_START_LEVEL)
                 PostMessageA(window, WM_USER + 1, 0, 0);
+        } else if (g_mode == APP_STAGE && g_stage && g_stage->sidescrl_live &&
+                   g_stage->sidescrl.exit_sound_pending && stage_runner_done(g_stage)) {
+            /* Keep the outgoing bank through the first loader field. */
+            runway_sfx_begin_frame(&g_sfx_frame);
+            sidescrl_phase_finish_audio(&g_stage->sidescrl);
+            runway_sfx_end_frame();
+            maybe_play_sfx();
+            finish_laff_audio(g_stage);
+            PostMessageA(window, WM_USER + 2, 0, 0);
         } else if (g_mode == APP_STAGE && g_stage && !stage_runner_done(g_stage)) {
             if (g_stage->special_live) {
                 g_stage->special.movie.tick_us = elapsed_us;
@@ -970,7 +994,8 @@ static LRESULT CALLBACK wndproc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             if (stage_runner_done(g_stage)) {
                 host_audio_stop(g_movie_audio);
                 g_movie_audio = NULL;
-                PostMessageA(window, WM_USER + 2, 0, 0);
+                if (!g_stage->sidescrl_live || !g_stage->sidescrl.exit_sound_pending)
+                    PostMessageA(window, WM_USER + 2, 0, 0);
             }
         } else if (g_mode == APP_CREDITS) {
             g_credits_frames++;

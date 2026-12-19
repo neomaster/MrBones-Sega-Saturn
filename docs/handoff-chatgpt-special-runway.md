@@ -535,3 +535,96 @@ O Debug Clang passou em 58/58 testes em 252,39 s, incluindo a campanha completa.
 [Build Debug](F:/MrBonesAudioQA/55ed366-vortex-laff/build.log) · [CTest Debug](F:/MrBonesAudioQA/55ed366-vortex-laff/ctest-build.log) · [E2E Debug](F:/MrBonesAudioQA/55ed366-vortex-laff/e2e-build.json) · [Teste isolado dos imports](F:/MrBonesAudioQA/55ed366-vortex-laff/static-imports.txt)
 
 As vitórias, a derrota neutra de LAFF e os objetivos de recomposição e sequência foram confirmados nas rotas descritas. A homologação quadro a quadro permanece parcial pelos desvios visuais e de temporização registrados acima.
+
+## 2026-12-18 — Poses, fragmentos e disparos sonoros em VORTEX e LAFF
+
+A partir de `1c162981bc6960d172e0f1991ff8eaf92871b5de`, repeti nove rotas com as mesmas entradas no Ymir 0.4.1 e no núcleo da Release. As 25.577 máscaras de botões coincidiram. As vitórias continuam em 2.654 e 5.942 atualizações. Os 71 pares de imagens das duas vitórias tiveram menos pixels RGB divergentes do que a versão anterior. A comparação completa de entradas e a amostragem visual têm coberturas diferentes.
+
+### O que mudou em VORTEX
+
+- A pose usa o ângulo e o raio submetidos em momentos diferentes, a trilha `0x257d48` e o giro de saída de `0x274590..0x2745fa`. A quebra e o dano leem o nó em `BoneOrder + 8` e a profundidade da articulação antes da remoção (`0x274b14`, `0x2749ac`). Cada elo de `CVBone` acrescenta 128/1024 de volta em Z (`0x283c78`). A composição usa o plano dos anéis sob os fragmentos.
+- A colisão de `BonesObjHitChk` (`0x26895c`) testa a raiz e as articulações presentes. No quadro 722, os onze eventos de vidro precedem dois impactos e uma reação. Com Direita, o quarto dano ocorre em 1.452. Os dois controles negativos perdem em 1.922. O disparo de derrota é de 1.923.
+- A sonda em `0x2838f8`, `0x283956`, `0x2841e6` e `0x28421c` distinguiu o relógio da colisão do sinal que libera a peça. A criação das ondas foi observada em 1.920, 2.161, 2.401 e 2.641. O atraso de um campo no segundo trecho é calibrado por essas observações. A extrapolação até o reinício da tabela não foi confirmada em uma volta completa. Os dois eventos `0x24` do último encaixe passaram de 2.582 para 2.583. A configuração completa e as 70 esperas de saída começam em 2.584.
+- A caveira azul usa os quadros de `04STXT`, o voo de `0x282d30`, as mensagens de posição de `0x2747fa` e o desaparecimento de `0x282e24`. O evento `0x17` ocorre no contato. A energia é creditada após as 120 esperas do voo (`0x282ce2`). Na rota adicional `v1` houve coleta em 197 e dez pixels divergentes na tela inteira em 240. As duas rotas de coleta partem com energia cheia, portanto o ganho parcial não foi medido.
+- Em `va3`, das 5.842 observações de peças com escala positiva até o respectivo encaixe, 5.100 trios de ângulos coincidem na mesma atualização e 739 na anterior do port. Nos três registros restantes, a leitura da WRAM em 93, 145 e 149 mostra eixos repartidos entre esses dois instantes. Não se adotou uma correção global de um quadro. A comparação de ângulos não substitui o exame da tela.
+
+[Traço das ondas](F:/MrBonesAudioQA/1c16298-vortex-laff/waves/calls.csv) · [Rotações](F:/MrBonesAudioQA/1c16298-vortex-laff/va3-spin.csv) · [Caveira em 240](F:/MrBonesAudioQA/1c16298-vortex-laff/blue-240.png)
+
+### O que mudou em LAFF
+
+- As poses ociosa (`0x27b058`), de fala (`0x2b6554`) e caminhada (`0x27be44`) têm relógios e pesos de transição próprios. A pose inicial parte de 46 campos já decorridos. A troca para `IdleMotion` (`0x29c2c4`) reaproveita a escolha aleatória do jogo. O corpo opaco recebe a luz NBG1 uma vez. As cinco inicializações de pose em Runway e Special agora designam o campo de trilha para manter os novos campos opcionais zerados.
+- As peças partem dos nós do corpo indicados por `0x2c2120`, com base em `0x2c12b0`. O giro de voo (`0x2a683c`) inverte no rebote e passa à oscilação no chão (`0x2a5576..0x2a566a`). A atração e a espera pela peça anterior usam fases diferentes de rotação (`0x2a4db8..0x2a52c8`). O braço traseiro distingue a parede inicial da queda após caminhar. O último deslizamento e os pontos de repouso ainda são aproximações calibradas. A máscara e as peças são apresentadas dois campos após a submissão.
+- Comparei os nove coeficientes de cada matriz em `objeto + 0x260..0x280` com os derivados dos ângulos nativos. Coincidiram 1.810/1.810 matrizes em `l-neutral` e 1.754/1.754 em `l2`. Os instantes das 36 reconexões e das seis recuperações completas coincidiram. A soma dos erros absolutos de X e Y ficou abaixo de 1.024 unidades em 3.321/3.564 amostras. A rotação exata não implica posição exata. Ainda há diferenças durante a atração, inclusive na imagem de 1.200.
+
+[Matrizes neutras](F:/MrBonesAudioQA/1c16298-vortex-laff/l-neutral-spin.csv) · [Matrizes após falas](F:/MrBonesAudioQA/1c16298-vortex-laff/l2-spin.csv) · [Recuperações](F:/MrBonesAudioQA/1c16298-vortex-laff/check-scatter.txt) · [Derrota](F:/MrBonesAudioQA/1c16298-vortex-laff/check-neutral.txt)
+
+### Comparação dos efeitos
+
+A contagem considera `_SoundEvent` em `0x204128` na ordem de chamada, incluindo multiplicidade. A janela termina com o último quadro de jogo e, quando necessário, somente a chamada do carregador no campo seguinte. A janela não inclui a animação posterior à derrota. Em LAFF, por exemplo, o novo evento de desmonte `0x0d` depois de `0x19` em 5.278 fica fora da contagem. A saída usa `0x267758` em VORTEX e `0x29525c` em LAFF. O temporizador do Windows despacha a pendência uma única vez antes da troca de banco, sem avançar o jogo. Em LAFF, encerra a voz e preserva as cópias dos efeitos já entregues ao mixer.
+
+| Rota | Entradas | Resultado | Mesmo ID e quadro / total | IDs com entrada vazia, em ocorrências |
+| --- | ---: | --- | ---: | ---: |
+| VORTEX va3 | 2.654 | Vitória sem dano | 105/129 | 0 |
+| VORTEX v2 | 1.922 | Derrota com Direita | 93/104 | 0 |
+| VORTEX v3 | 1.922 | Derrota em neutro | 95/104 | 0 |
+| VORTEX v1 | 660 | Coleta antecipada | 6/8 | 0 |
+| LAFF la | 5.942 | Vitória com oito piadas | 209/209 | 1 |
+| LAFF le | 550 | Erros de ordem e tempo | 25/25 | 0 |
+| LAFF lr | 1.450 | Direita sem pontuar | 94/94 | 28 |
+| LAFF l2 | 5.200 | Duas piadas e três golpes | 313/313 | 84 |
+| LAFF l-neutral | 5.277 | Derrota no quarto golpe | 325/325 | 85 |
+
+Os 1.311 IDs coincidem em ordem. Em LAFF, 966/966 coincidem também no quadro. As 30 falas da vitória conferem separadamente por banco, parte e quadro em `0x200b18`, chamador `0x2b6584`. Em VORTEX, 299/345 coincidem no quadro. Os 46 restantes ficam em campos adjacentes. O callback do SCSP localiza as chamadas do Ymir entre seis amostras antes e sete depois da fronteira em questão. Essa distância pertence à referência e não mede a latência do WinMM.
+
+A sonda de `runway_sfx_dispatch_frame_s16` descartou o PCM em memória. Onze IDs distintos de VORTEX e sete de LAFF produziram sinal estéreo a 44.100 Hz. Em LAFF, os offsets de `0x0d, 0x13, 0x18, 0x19, 0x20, 0x24, 0x25, 0x26` são zero no componente 0 do `05SND1`. As 198 chamadas correspondentes permanecem silenciosas. Não foram usados sons substitutos. A data do comando não equivale ao primeiro valor não nulo do PCM. Não houve escuta, comparação integral de forma de onda nem captura do dispositivo.
+
+[Comparação por fita e SHA-256 das entradas](F:/MrBonesAudioQA/1c16298-vortex-laff/field-audit.csv) · [Fronteiras das três rotas principais](F:/MrBonesAudioQA/1c16298-vortex-laff/edge.csv) · [Teste do banco](F:/MrBonesAudioQA/1c16298-vortex-laff/cues.csv) · [Registros de LAFF](F:/MrBonesAudioQA/1c16298-vortex-laff/laff-bank.txt) · [Saída de fase](F:/MrBonesAudioQA/1c16298-vortex-laff/tail.txt)
+
+### Cobertura visual e reprodução
+
+A sonda do Ymir 0.4.1 selecionou cada fase em `0x20b95c` a partir do mesmo slot 0 e conferiu a assinatura do overlay. As âncoras são `0x203f42` no quadro absoluto 1.018 do disco 1 e `0x2b680c` no 583 do disco 2. O estado, os dois overlays americanos e as fitas de vitória têm os mesmos hashes da seção anterior. O port foi medido por uma sonda ligada ao `build-static/mbcore.lib` final. A referência e os discos permanecem fora do repositório. Os links de evidência são locais.
+
+Foram comparados 210 pares RGB de 320×224, a cada 120 atualizações. Nas 22 amostras da vitória de VORTEX, o total de pixels divergentes caiu de 46.892 para 1.024, com mediana de 36 e 99,935% de igualdade. Nas 49 de LAFF, caiu de 358.154 para 258.265, com mediana de 5.148 e 92,647% de igualdade. A revisão visual ainda mostra diferenças em Junior, plateia, medidor, contornos e posição das peças. Esses percentuais descrevem apenas as amostras de vitória.
+
+[Hashes da referência](F:/MrBonesAudioQA/1c16298-vortex-laff/ref-hashes.txt) · [210 pares RGB](F:/MrBonesAudioQA/1c16298-vortex-laff/all-rgb.csv) · [VORTEX](F:/MrBonesAudioQA/1c16298-vortex-laff/va3-compare.png) · [LAFF](F:/MrBonesAudioQA/1c16298-vortex-laff/la-compare.png) · [Golpes de Junior](F:/MrBonesAudioQA/1c16298-vortex-laff/laff-neutral-compare.png)
+
+A compilação e os testes foram executados em Windows x64, com o ambiente do Visual Studio configurado. Os comandos abaixo reproduzem as duas vitórias nas sondas locais e as suítes do repositório. As demais rotas usam os arquivos de entrada registrados no CSV, incluindo `l2-actual.csv` e `v1.csv`. A sonda de referência usa `SCSP.SetSampleCallback` sem dispositivo de saída. As invocações do jogo usam `--mute`.
+
+```powershell
+$env:MB_MUTE = '1'
+$env:POSE_TRACE = '1'
+$w = 'F:/MrBonesAudioQA/1c16298-vortex-laff'
+Set-Location 'F:/MrBonesPort'
+cmake --build build --parallel 8
+cmake --build build-static --parallel 8
+& "$w/replay7.ps1" 17 va3 "$w/va3.csv"
+& "$w/replay7.ps1" 26 lfinal "$w/la.csv"
+& "$w/compile-probe.cmd"
+& "$w/native.ps1" 17 n-va3 "$w/va3.csv"
+& "$w/native.ps1" 26 n-la "$w/la.csv"
+# Usar as nove rotas gravadas ao repetir a comparação completa.
+python "$w/field-audit.py"
+python "$w/compare-vspin.py"
+python "$w/compare-spin.py" l-neutral
+python "$w/compare-spin.py" l2
+ctest --test-dir build --parallel 4 -E '^test_movie_audio$' --output-on-failure
+ctest --test-dir build-static --parallel 4 -E '^test_movie_audio$' --output-on-failure
+ctest --test-dir build-static -R '^test_static_imports$' --output-on-failure
+dumpbin /headers /dependents build-static/mrbones.exe
+Get-FileHash build-static/mrbones.exe -Algorithm SHA256
+pwsh -NoProfile -File tests/e2e/run_e2e_suite.ps1 -Tier All -BuildDir build-static -FeatureFilter '^(F8|F10)$'
+pwsh -NoProfile -File tests/e2e/run_e2e_suite.ps1 -Tier All -BuildDir build -FeatureFilter '^(F8|F10)$'
+```
+
+### Entrega para integração
+
+A primeira compilação Clang indicou cinco inicializadores de pose incompletos. Após a correção, os dois compiladores terminaram sem avisos. O CTest final excluiu somente `test_movie_audio`. O teste de imports também passou isoladamente. O PE é x64 (`8664`), sem imports atrasados e com exatamente `KERNEL32.dll`, `USER32.dll`, `GDI32.dll`, `WINMM.dll` e `bcrypt.dll`.
+
+SHA-256 de `build-static/mrbones.exe` — `6fd7bf7ad1c5f87fc74711a2e421adc920acf2dea270314227ff5f79c0a14983`.
+
+| Build | CTest | E2E F8 e F10 |
+| --- | --- | --- |
+| [Release MSVC /MT](F:/MrBonesAudioQA/1c16298-vortex-laff/build-static.log) | [60/60 em 108,64 s](F:/MrBonesAudioQA/1c16298-vortex-laff/ctest-build-static.log) | [20/20 em 97,191 s](F:/MrBonesAudioQA/1c16298-vortex-laff/e2e-build-static.json) |
+| [Debug Clang](F:/MrBonesAudioQA/1c16298-vortex-laff/build.log) | [58/58 em 266,93 s](F:/MrBonesAudioQA/1c16298-vortex-laff/ctest-build.log) | [20/20 em 236,326 s](F:/MrBonesAudioQA/1c16298-vortex-laff/e2e-build.json) |
+
+[Dumpbin](F:/MrBonesAudioQA/1c16298-vortex-laff/release-dumpbin.txt) · [Teste de imports](F:/MrBonesAudioQA/1c16298-vortex-laff/static-imports.txt) · [SHA-256](F:/MrBonesAudioQA/1c16298-vortex-laff/release-sha256.txt)

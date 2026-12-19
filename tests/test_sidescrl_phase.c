@@ -10,6 +10,19 @@
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
+static int check_exit_cue(sidescrl_phase *phase, unsigned cue) {
+    runway_sfx_frame sounds;
+    unsigned tick = phase->frames;
+    CHECK(phase->exit_sound_pending == cue);
+    runway_sfx_begin_frame(&sounds);
+    sidescrl_phase_finish_audio(phase);
+    sidescrl_phase_finish_audio(phase);
+    runway_sfx_end_frame();
+    CHECK(sounds.count == 1 && sounds.commands[0].kind == 0 && sounds.commands[0].bank == cue);
+    CHECK(!phase->exit_sound_pending && phase->frames == tick);
+    return 0;
+}
+
 static int open_disc(cdimage *cd, const char *path, const char *man_path, int disc_no) {
     char err[512];
     id_manifest manifest;
@@ -815,9 +828,18 @@ int main(void) {
         for (unsigned t = 1; t <= 1922u; ++t) {
             CHECK(!sidescrl_phase_done(&phase));
             saturn_pad_update_host(&tp, right ? MB_PAD_RIGHT : 0u);
+            runway_sfx_frame sounds;
+            runway_sfx_begin_frame(&sounds);
             sidescrl_phase_step(&phase, &tp);
+            runway_sfx_end_frame();
             CHECK(!phase.vortex.exit_unlocked && sidescrl_phase_boss_remaining(&phase) == 1u);
+            if (right && (t == 1451 || t == 1452))
+                CHECK(phase.hazard_hits == (t == 1451 ? 3u : 4u));
             if (t == 722u) {
+                CHECK(sounds.count == 14);
+                for (unsigned i = 0; i < sounds.count; ++i)
+                    CHECK(sounds.commands[i].kind == 0 &&
+                          sounds.commands[i].bank == (i < 11 ? 0x2e : i < 13 ? 0x1a : 0x2c));
                 CHECK(phase.hazard_hits == 1u && phase.vortex.hit_timeout == 59u);
                 CHECK(phase.skel.skeletism == RUNWAY_SKEL_MAX - 0x6400);
             }
@@ -834,6 +856,7 @@ int main(void) {
         }
         CHECK(phase.state == SIDESCRL_ST_LOST && phase.skel.died);
         CHECK(phase.vortex.ticks == 1922u && phase.hazard_hits == 6u);
+        CHECK(!check_exit_cue(&phase, 0x19));
         printf("VORTEX negative: %s ticks=%u hits=%u locked=%u\n",
                right ? "right held" : "neutral", phase.vortex.ticks, phase.hazard_hits,
                sidescrl_phase_boss_remaining(&phase));
@@ -849,12 +872,22 @@ int main(void) {
         for (unsigned t = 1; t <= 2654u; ++t) {
             CHECK(!sidescrl_phase_done(&phase));
             saturn_pad_update_host(&tp, sidescrl_phase_autoplay_buttons(&phase, t - 1));
+            runway_sfx_frame sounds;
+            runway_sfx_begin_frame(&sounds);
             sidescrl_phase_step(&phase, &tp);
+            runway_sfx_end_frame();
+            if (t == 2582) CHECK(!sounds.count);
+            if (t == 2583)
+                CHECK(sounds.count == 2 && sounds.commands[0].bank == 0x24 &&
+                      sounds.commands[1].bank == 0x24 && phase.vortex.restored == 5);
             CHECK(phase.vortex.ticks == t && phase.hazard_hits == 0u);
             if (t == 59u) {
                 CHECK(phase.vortex.broken && phase.vortex.parts_count == 6u);
-                for (unsigned j = 0; j < 6; ++j)
+                static const int depth[] = {-8352, -39677, -12800, 12652, -3260, 1168};
+                for (unsigned j = 0; j < 6; ++j) {
                     CHECK(phase.vortex.pieces[j].kind == pieces[j]);
+                    CHECK(phase.vortex.pieces[j].depth == depth[j]);
+                }
             }
             if (t >= 59u) {
                 if (phase.vortex.restored != restored) {
@@ -870,6 +903,12 @@ int main(void) {
                 const uint8_t *rgb = phase.frame_rgba + at * 4;
                 if (t == 120) CHECK(rgb[0] == 45 && rgb[1] == 96 && rgb[2] == 220);
                 else CHECK(rgb[0] == 117 && rgb[1] == 51 && rgb[2] == 98);
+            }
+            if (t == 120 || t == 2640) {
+                unsigned at = t == 120 ? 103 * 320 + 88 : 97 * 320 + 133;
+                const uint8_t *rgb = phase.frame_rgba + at * 4;
+                if (t == 120) CHECK(rgb[0] == 167 && rgb[1] == 161 && rgb[2] == 221);
+                else CHECK(rgb[0] == 110 && rgb[1] == 103 && rgb[2] == 161);
             }
             if (phase.vortex.blue_collected && !blue) blue = t;
             if (phase.vortex.ending && !ending) {
@@ -892,6 +931,7 @@ int main(void) {
                 CHECK(!phase.vortex.exit_unlocked && sidescrl_phase_boss_remaining(&phase) == 1u);
         }
         CHECK(blue == 712u && ending == 2584u && phase.frames == 2654u);
+        CHECK(!check_exit_cue(&phase, 0x18));
         CHECK(phase.vortex.restored == 6u && phase.vortex.exit_unlocked == 1);
         CHECK(phase.state == SIDESCRL_ST_FINISHED && sidescrl_phase_boss_remaining(&phase) == 0u);
         for (unsigned j = 0; j < 6; ++j)
@@ -1108,6 +1148,10 @@ int main(void) {
                 sidescrl_phase_step(&phase, &tp);
                 runway_sfx_end_frame();
                 CHECK(phase.hazard_hits == (unsigned)((t >= 1101) + (t >= 3477) + (t >= 4869)));
+                /* Joint 8 now lands clear of the rear wall. */
+                const laff_fragment *arm = &phase.laff.junior.fragments[1];
+                if (t == 3508) CHECK(arm->rotation[1] == 412 && arm->rotation[2] == 256);
+                if (t == 4899) CHECK(arm->rotation[1] == 396 && arm->rotation[2] == 256);
                 CHECK(!sidescrl_phase_done(&phase));
                 for (unsigned i = 0; i < sounds.count; ++i) {
                     runway_sfx_command cmd = sounds.commands[i];
@@ -1141,11 +1185,18 @@ int main(void) {
                 CHECK(!phase.laff.good_jokes && !phase.laff.laff_meter);
                 CHECK(phase.hazard_hits == (unsigned)((t >= 1101) + (t >= 2493) +
                                                        (t >= 3885) + (t >= 5277)));
+                const laff_fragment *f = &phase.laff.junior.fragments[0];
+                if (t == 1105) CHECK(f->rotation[1] == 32 && f->rotation[2] == 204);
+                if (t == 1126) CHECK(f->rate_z < 0 && f->rotation[2] == 933);
+                if (t == 1142) CHECK(f->rate_z > 0 && f->rotation[2] == 396);
+                if (t == 1153) CHECK(f->rotation[1] == 264 && f->rotation[2] == 301);
+                if (t == 1179) CHECK(f->rotation[1] == 560 && f->rotation[2] == 17);
                 if (t == 2598) CHECK(phase.laff.junior.attached == 0);
                 if (t >= 2599 && t <= 2601) CHECK(phase.laff.junior.attached == t - 2598);
                 if (t == 2609 || t == 4000) CHECK(phase.body_config == phase.initial.config);
                 CHECK(!!sidescrl_phase_done(&phase) == (t == 5277));
             }
+            CHECK(!check_exit_cue(&phase, 0x19));
             CHECK(phase.state == SIDESCRL_ST_LOST);
         }
         sidescrl_phase_free(&phase);
@@ -1209,6 +1260,14 @@ int main(void) {
                     const uint8_t *rgb = phase.frame_rgba + (12 * 320 + 12) * 4;
                     if (t == 120) CHECK(rgb[0] == 51 && rgb[1] == 43 && rgb[2] == 43);
                     else CHECK(rgb[0] == 59 && rgb[1] == 28 && rgb[2] == 32);
+                }
+                /* Opaque hand before the NBG1 beam, in speech and walk. */
+                if (t == 120 || t == 600 || t == 5760) {
+                    unsigned at = t == 120 ? 120 * 320 + 239 :
+                                  t == 600 ? 103 * 320 + 230 : 118 * 320 + 87;
+                    const uint8_t *rgb = phase.frame_rgba + at * 4;
+                    if (t == 600) CHECK(rgb[0] == 123 && rgb[1] == 116 && rgb[2] == 108);
+                    else CHECK(rgb[0] == 110 && rgb[1] == 104 && rgb[2] == 93);
                 }
                 if (t == 493) CHECK(phase.laff.world_x == -2065985);
                 for (unsigned k = 0; k < sounds.count; ++k) {

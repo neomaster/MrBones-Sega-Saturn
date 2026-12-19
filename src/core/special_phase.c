@@ -1203,7 +1203,7 @@ static void big_actor_tick(special_phase *p, const saturn_pad *pad,int catchup) 
     ++p->pose_ticks;
     int turn=(int)(-1441*(int)p->pose_ticks)>>8;
     stage_body_pose pose={{previous_x,previous_y,0},{256,512,0},{turn,0,turn},
-                           256,p->pose_ticks,p->big_config,big_word(p,p->big_wave>3u ? 0x237400 : 0x2373e0)};
+                           256,p->pose_ticks,p->big_config,.tracks=big_word(p,p->big_wave>3u ? 0x237400 : 0x2373e0)};
     (void)stage_body_joints(p->action_rig,&pose,p->collision_joints);
     for (unsigned i=0; i<p->big_count; ++i) {
         big_bumper *e = &p->big_bumpers[i];
@@ -1957,7 +1957,7 @@ static void generator_pose(special_phase *p,uint16_t held) {
         p->pose_ticks=(p->frames-1)&3u;
         p->gen_motion_timer=10;
     }
-    stage_body_pose pose={{p->gen_x,p->gen_y,0},{0,0,p->gen_rot},{0,0,0},150, p->pose_ticks++,0,tracks};
+    stage_body_pose pose={{p->gen_x,p->gen_y,0},{0,0,p->gen_rot},{0,0,0},150, p->pose_ticks++,.tracks=tracks};
     (void)stage_body_joints(p->action_rig,&pose,p->collision_joints);
 }
 

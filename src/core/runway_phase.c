@@ -1882,7 +1882,7 @@ static void ride_joints(runway_phase *p,int32_t points[FINALE_BODY_JOINTS][3]) {
     uint32_t tracks=(p->swim_input&0xf000u)?0x236cd4u:0x237160u;
     if(tracks!=p->swim_tracks){p->swim_tracks=tracks;p->swim_motion_tick=0;}
     stage_body_pose pose={{p->course_x,p->course_y,0},{p->swim_pitch,p->swim_yaw,p->swim_roll},
-                          {0,0,0},256,p->swim_motion_tick++,p->swim_config,tracks};
+                          {0,0,0},256,p->swim_motion_tick++,p->swim_config,.tracks=tracks};
     stage_body_joints(p->swim_body,&pose,points);
 }
 
@@ -2189,7 +2189,7 @@ static void flight_joint_positions(runway_phase *p,int32_t points[FINALE_BODY_JO
     int difference=p->claws.claw_x-p->claw_aim[p->claws.aim].x;
     int turn=difference>0 ? 5*p->claws.claw_dip : difference<0 ? -5*p->claws.claw_dip : 0;
     p->claws.claw_roll=((p->claws.claw_roll-(turn>>8))*252)>>8;
-    stage_body_pose pose={{0,0,0},{0,0,0},{0,0,p->claws.claw_roll>>8},256,p->claw_tick++,0,tracks};
+    stage_body_pose pose={{0,0,0},{0,0,0},{0,0,p->claws.claw_roll>>8},256,p->claw_tick++,.tracks=tracks};
     stage_body_joints(p->claw_body,&pose,points);
     int offset[3];
     int claw[3]={p->claws.claw_x+sat_sin((int)p->runway_clock*19)*8,
@@ -3319,7 +3319,7 @@ static unsigned flight_inputs(const runway_phase *p) {
     for (unsigned t=4;t<=144;t+=4) {
         int32_t pts[FINALE_BODY_JOINTS][3]={{0}};
         stage_body_pose pose={{0,0,0},{0,0,0},{0,0,p->claws.claw_roll>>8},256,
-                              p->claw_tick+t,0,p->claw_motion};
+                              p->claw_tick+t,.tracks=p->claw_motion};
         stage_body_joints(p->claw_body,&pose,pts);
         for(int k=0;k<3;++k){
             int hands=(pts[10][k]+pts[17][k])/2;
