@@ -43,6 +43,7 @@ static int run_smoke(stage_runner *r, cdimage *cd, int disc, stage_catalog *cat,
     if (r->state == STAGE_RS_NEED_DISC) return 1; /* caller swaps */
     /* Empty/smoke stubs finish fast; special/runway/sidescrl need input. */
     max_frames = (r->special_live || r->runway_live || r->sidescrl_live) ? 5000 : 16;
+    if (r->sidescrl_live) max_frames = (int)sidescrl_phase_autoplay_frame_limit(&r->sidescrl);
     if (r->special_live) {
         unsigned duration = special_phase_autoplay_frame_limit(&r->special);
         if (duration > (unsigned)max_frames) max_frames = (int)duration;

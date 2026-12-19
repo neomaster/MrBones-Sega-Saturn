@@ -199,7 +199,8 @@ static void emit_command(runway_sfx_command command) {
         active_sfx_frame->commands[active_sfx_frame->count++] = command;
 }
 
-enum { SFX_EVENT, SFX_CHANNEL_NOTE, SFX_BANK_NOTE, SFX_LAFF_JOKE };
+enum { SFX_EVENT, SFX_CHANNEL_NOTE, SFX_BANK_NOTE, SFX_LAFF_JOKE,
+       SFX_LAFF_NOTE, SFX_LAFF_STOP };
 
 void runway_sfx_emit(unsigned id) {
     if (id < 256u)
@@ -219,14 +220,26 @@ void runway_sfx_emit_tone(unsigned bank, unsigned program, unsigned note, unsign
 }
 
 void runway_sfx_emit_joke(unsigned joke_index, unsigned part) {
-    if (joke_index < 256u && part >= 1u && part <= 3u)
+    if (joke_index < 256u && part >= 1u && part <= 5u)
         emit_command((runway_sfx_command){SFX_LAFF_JOKE, (uint8_t)joke_index,
                                          (uint8_t)part, 0, 0});
 }
 
-/* Native 44.1 kHz stereo renderer (6 s covers multi-second LAFF speech & sequences). */
-#define SFX_NATIVE_MAX_FRAMES 264600u
-#define SFX_MAX_SAMPLES       132300u
+/* _SND_CtrlDirMidi, block 0, channel 1, velocity 127. These are notes of
+ * the currently loaded 18SND3 bank, independent of sequence slot 0. */
+void runway_sfx_emit_joke_note(unsigned joke_index, unsigned note) {
+    if (joke_index < 256u && (note == 60u || note == 61u || note == 72u))
+        emit_command((runway_sfx_command){SFX_LAFF_NOTE, (uint8_t)joke_index,
+                                         0, (uint8_t)note, 127u});
+}
+
+void runway_sfx_stop_joke(void) {
+    emit_command((runway_sfx_command){SFX_LAFF_STOP, 0, 0, 0, 0});
+}
+
+static size_t sfx_max_frames(const runway_sfx *sfx) {
+    return RUNWAY_SFX_NATIVE_RATE * (sfx->laff_joke_count ? RUNWAY_SFX_SPEECH_SECONDS : 6u);
+}
 
 enum { EG_ATTACK = 0, EG_DECAY1 = 1, EG_DECAY2 = 2, EG_RELEASE = 3 };
 
@@ -399,7 +412,7 @@ static void mix_layer_44k(runway_sfx *sfx, snd1_tone tone, unsigned note,
                                    : (RUNWAY_SFX_NATIVE_RATE * 7u / 20u);
     }
 
-    size_t max_avail = SFX_NATIVE_MAX_FRAMES - start;
+    size_t max_avail = sfx_max_frames(sfx) - start;
     size_t release_cap = RUNWAY_SFX_NATIVE_RATE / 2u;
     size_t limit = max_avail;
     if (effective_gate < SIZE_MAX) {
@@ -481,7 +494,7 @@ static void mix_note_44k(runway_sfx *sfx, const snd1_span *spans, unsigned bank,
                          uint8_t cc_vol, uint8_t cc_pan, int16_t init_bend,
                          const seq_bend_track *bends,
                          size_t start, size_t gate, size_t *used) {
-    if (bank >= 4u || note >= 128u || !velocity || start >= SFX_NATIVE_MAX_FRAMES)
+    if (bank >= 4u || note >= 128u || !velocity || start >= sfx_max_frames(sfx))
         return;
     const snd1_span *span = tone_bank(spans, bank);
     unsigned next_layer = 0;
@@ -492,7 +505,7 @@ static void mix_note_44k(runway_sfx *sfx, const snd1_span *spans, unsigned bank,
 }
 
 static size_t sequence_frame_44k(uint32_t tick, const uint8_t *tempo, unsigned count,
-                                 unsigned division) {
+                                 unsigned division, size_t capacity) {
     uint64_t microseconds = 0;
     for (unsigned i = 0; i < count; ++i) {
         uint32_t segment = read_be32(tempo + 8u * i);
@@ -502,8 +515,8 @@ static size_t sequence_frame_44k(uint32_t tick, const uint8_t *tempo, unsigned c
         if (!tick) break;
     }
     uint64_t scaled = microseconds / division;
-    if (scaled >= (uint64_t)SFX_NATIVE_MAX_FRAMES * 1000000u / RUNWAY_SFX_NATIVE_RATE)
-        return SFX_NATIVE_MAX_FRAMES;
+    if (scaled >= (uint64_t)capacity * 1000000u / RUNWAY_SFX_NATIVE_RATE)
+        return capacity;
     return (size_t)(scaled * RUNWAY_SFX_NATIVE_RATE / 1000000u);
 }
 
@@ -545,6 +558,7 @@ static void render_sequence_44k(runway_sfx *sfx, const snd1_span *spans,
     unsigned note_count = 0;
 
     uint32_t tick = 0, gate_extension = 0, step_extension = 0;
+    const size_t capacity = sfx_max_frames(sfx);
     size_t cursor = commands, resume = 0;
     unsigned remaining = 0;
     static const unsigned extensions[8] = {512, 2048, 4096, 8192, 256, 512, 2048, 4096};
@@ -565,9 +579,13 @@ static void render_sequence_44k(runway_sfx *sfx, const snd1_span *spans,
             if (end - cursor < size) break;
             uint32_t gate = data[2] + ((status & 0x40u) ? 256u : 0u) + gate_extension;
             delay = data[3] + ((status & 0x20u) ? 256u : 0u);
-            size_t start = sequence_frame_44k(tick, song + 8u, ntempo, division);
-            if (start == SFX_NATIVE_MAX_FRAMES) break;
-            size_t stop = sequence_frame_44k(tick + gate, song + 8u, ntempo, division);
+            /* The LAFF SEQ step precedes the note. For all 214 spoken parts,
+             * max(end tick, note tick + gate) then matches the tempo header.
+             * Applying it afterwards starts split recordings simultaneously. */
+            uint32_t onset = tick + (sfx->laff_joke_count ? delay + step_extension : 0u);
+            size_t start = sequence_frame_44k(onset, song + 8u, ntempo, division, capacity);
+            if (start == capacity) break;
+            size_t stop = sequence_frame_44k(onset + gate, song + 8u, ntempo, division, capacity);
             if (stop > start && note_count < 512u) {
                 notes[note_count++] = (seq_scheduled_note){
                     banks[ch], programs[ch], data[0], data[1],
@@ -602,7 +620,7 @@ static void render_sequence_44k(runway_sfx *sfx, const snd1_span *spans,
                 int16_t b = (int16_t)((int)(data[0] & 127u) - 64);
                 cur_bend[ch] = b;
                 if (bends[ch].count < 96u) {
-                    size_t f = sequence_frame_44k(tick, song + 8u, ntempo, division);
+                    size_t f = sequence_frame_44k(tick, song + 8u, ntempo, division, capacity);
                     bends[ch].pts[bends[ch].count++] = (seq_bend_point){f, b};
                 }
             }
@@ -649,11 +667,10 @@ static void render_bank_event_44k(runway_sfx *sfx, const snd1_span *spans,
     }
 }
 
-static void render_laff_joke_44k(runway_sfx *sfx, const snd1_span *spans,
-                                 unsigned joke_index, unsigned part, size_t *used) {
-    if (joke_index >= sfx->laff_joke_count || part < 1u || part > 3u ||
-        !sfx->snd2_blob || !sfx->snd3_blob) return;
-    unsigned j = joke_index;
+static int laff_bank(const runway_sfx *sfx, unsigned j, snd1_span *seq, snd1_span *ton) {
+    if (!sfx || j >= sfx->laff_joke_count || j >= 256u ||
+        !sfx->snd2_blob || !sfx->snd3_blob ||
+        sfx->snd2_size < (j + 1u) * 8u || sfx->snd3_size < (j + 1u) * 8u) return 0;
     const uint8_t *s2 = (const uint8_t *)sfx->snd2_blob;
     const uint8_t *s3 = (const uint8_t *)sfx->snd3_blob;
     size_t o2 = read_be32(s2 + j * 8u), l2 = read_be32(s2 + j * 8u + 4u);
@@ -661,12 +678,46 @@ static void render_laff_joke_44k(runway_sfx *sfx, const snd1_span *spans,
     if (!o2 || !l2 || !o3 || !l3 ||
         o2 > sfx->snd2_size || l2 > sfx->snd2_size - o2 ||
         o3 > sfx->snd3_size || l3 > sfx->snd3_size - o3)
-        return;
+        return 0;
+    *seq = (snd1_span){s2 + o2, l2};
+    *ton = (snd1_span){s3 + o3, l3};
+    return 1;
+}
+
+/* The US disc's SEQ 0 begins with bank select, program change and CC75.
+ * Its bit mask lists the spoken sequences. Remaining entries are silent. */
+static unsigned laff_parts(snd1_span seq) {
+    if (seq.size < 10u) return 0;
+    unsigned songs = read_be16(seq.data);
+    size_t first = read_be32(seq.data + 2u), end = read_be32(seq.data + 6u);
+    if (songs < 2u || first < 2u + songs * 4u || end > seq.size ||
+        end < first || end - first < 16u) return 0;
+    size_t offset = read_be16(seq.data + first + 4u);
+    if (offset < 16u || offset + 11u > end - first) return 0;
+    const uint8_t *intro = seq.data + first + offset;
+    if (intro[0] != 0xb0u || intro[1] != 32u || intro[4] != 0xc0u ||
+        intro[7] != 0xb0u || intro[8] != 75u) return 0;
+    for (unsigned n = 2u; n <= 5u && n < songs; ++n)
+        if (intro[9] == (1u << n) - 1u) return n;
+    return 0;
+}
+
+unsigned runway_sfx_joke_parts(const runway_sfx *sfx, unsigned joke_index) {
+    snd1_span seq, ton;
+    return laff_bank(sfx, joke_index, &seq, &ton) ? laff_parts(seq) : 0u;
+}
+
+static void render_laff_joke_44k(runway_sfx *sfx, const snd1_span *spans,
+                                 const runway_sfx_command *command, size_t *used) {
     snd1_span joke_spans[SND1_SPAN_COUNT];
     memcpy(joke_spans, spans, sizeof joke_spans);
-    joke_spans[4] = (snd1_span){s3 + o3, l3};
-    joke_spans[8] = (snd1_span){s2 + o2, l2};
-    render_sequence_44k(sfx, joke_spans, 0u, part, used);
+    if (!laff_bank(sfx, command->bank, &joke_spans[8], &joke_spans[4])) return;
+    if (command->kind == SFX_LAFF_NOTE) {
+        mix_note_44k(sfx, joke_spans, 0, 0, command->note, command->velocity,
+                     127u, 64u, 0, NULL, 0, SIZE_MAX, used);
+    } else if (command->program && command->program <= laff_parts(joke_spans[8])) {
+        render_sequence_44k(sfx, joke_spans, 0u, command->program, used);
+    }
 }
 
 static int render_commands_s16(runway_sfx *sfx, const runway_sfx_frame *frame,
@@ -677,13 +728,14 @@ static int render_commands_s16(runway_sfx *sfx, const runway_sfx_frame *frame,
         snd1_parse(sfx->blob, sfx->blob_size, spans)) return -1;
     *stereo_pcm = NULL;
     *frames = 0;
-    if (!frame->count) return -1;
+    if (!frame->count || frame->count > RUNWAY_SFX_FRAME_LIMIT) return -1;
+    size_t capacity = sfx_max_frames(sfx);
     if (!sfx->stereo_mix)
-        sfx->stereo_mix = malloc(SFX_NATIVE_MAX_FRAMES * 2u * sizeof *sfx->stereo_mix);
+        sfx->stereo_mix = malloc(capacity * 2u * sizeof *sfx->stereo_mix);
     if (!sfx->stereo_scratch)
-        sfx->stereo_scratch = malloc(SFX_NATIVE_MAX_FRAMES * 2u * sizeof *sfx->stereo_scratch);
+        sfx->stereo_scratch = malloc(capacity * 2u * sizeof *sfx->stereo_scratch);
     if (!sfx->stereo_mix || !sfx->stereo_scratch) return -1;
-    memset(sfx->stereo_mix, 0, SFX_NATIVE_MAX_FRAMES * 2u * sizeof *sfx->stereo_mix);
+    memset(sfx->stereo_mix, 0, capacity * 2u * sizeof *sfx->stereo_mix);
 
     for (unsigned i = 0; i < frame->count; ++i) {
         const runway_sfx_command *command = &frame->commands[i];
@@ -691,9 +743,9 @@ static int render_commands_s16(runway_sfx *sfx, const runway_sfx_frame *frame,
         if (command->kind == SFX_EVENT) {
             if (tally) runway_sfx_sound_event(sfx, selector);
             render_bank_event_44k(sfx, spans, selector, &used);
-        } else if (command->kind == SFX_LAFF_JOKE) {
-            render_laff_joke_44k(sfx, spans, selector, command->program, &used);
-        } else {
+        } else if (command->kind == SFX_LAFF_JOKE || command->kind == SFX_LAFF_NOTE) {
+            render_laff_joke_44k(sfx, spans, command, &used);
+        } else if (command->kind == SFX_CHANNEL_NOTE || command->kind == SFX_BANK_NOTE) {
             unsigned bank = selector, program = command->program;
             if (command->kind == SFX_CHANNEL_NOTE) {
                 unsigned ch = selector & 15u;
@@ -725,8 +777,7 @@ static int render_commands(runway_sfx *sfx, const runway_sfx_frame *frame,
     if (render_commands_s16(sfx, frame, &stereo, &frames_44k, tally) != 0)
         return -1;
     size_t out_len = (frames_44k + 1u) / 2u;
-    if (out_len > SFX_MAX_SAMPLES) out_len = SFX_MAX_SAMPLES;
-    if (!sfx->event_pcm_scratch) sfx->event_pcm_scratch = malloc(SFX_MAX_SAMPLES);
+    if (!sfx->event_pcm_scratch) sfx->event_pcm_scratch = malloc(sfx_max_frames(sfx) / 2u);
     if (!sfx->event_pcm_scratch) return -1;
     for (size_t i = 0; i < out_len; ++i) {
         size_t f0 = i * 2u;
@@ -751,11 +802,33 @@ int runway_sfx_event_pcm16(runway_sfx *sfx, unsigned event_id,
 }
 
 size_t runway_sfx_joke_frames(runway_sfx *sfx, unsigned joke_index, unsigned part) {
-    if (!sfx || joke_index >= sfx->laff_joke_count || part < 1u || part > 3u) return 0;
+    if (!part || part > runway_sfx_joke_parts(sfx, joke_index)) return 0;
     const runway_sfx_frame frame = {{{SFX_LAFF_JOKE, (uint8_t)joke_index, (uint8_t)part, 0, 0}}, 1};
     const int16_t *pcm;
     size_t frames;
     return render_commands_s16(sfx, &frame, &pcm, &frames, 0) ? 0 : frames;
+}
+
+int runway_sfx_take_speech(runway_sfx *sfx, runway_sfx_frame *frame,
+                           const int16_t **pcm, size_t *frames) {
+    if (!sfx || !frame || !pcm || !frames || frame->count > RUNWAY_SFX_FRAME_LIMIT) return 0;
+    *pcm = NULL;
+    *frames = 0;
+    runway_sfx_frame speech = {0};
+    unsigned keep = 0;
+    for (unsigned i = 0; i < frame->count; ++i) {
+        runway_sfx_command cmd = frame->commands[i];
+        if (cmd.kind == SFX_LAFF_JOKE || cmd.kind == SFX_LAFF_STOP) {
+            speech.commands[0] = cmd;
+            speech.count = 1;
+        } else {
+            frame->commands[keep++] = cmd;
+        }
+    }
+    frame->count = keep;
+    if (!speech.count) return 0;
+    if (speech.commands[0].kind == SFX_LAFF_STOP) return 1;
+    return render_commands_s16(sfx, &speech, pcm, frames, 0) == 0;
 }
 
 int runway_sfx_event_pcm(runway_sfx *sfx, unsigned event_id,
@@ -936,9 +1009,9 @@ unsigned runway_sfx_dispatch_frame_s16(runway_sfx *sfx, const runway_sfx_frame *
             if (!(rem & (1u << id))) continue;
             if (runway_sfx_select_pcm(sfx, id, &pcm, &len) == 0 && len > 0u) {
                 if (!sfx->stereo_scratch)
-                    sfx->stereo_scratch = malloc(SFX_NATIVE_MAX_FRAMES * 2u * sizeof *sfx->stereo_scratch);
+                    sfx->stereo_scratch = malloc(sfx_max_frames(sfx) * 2u * sizeof *sfx->stereo_scratch);
                 if (sfx->stereo_scratch) {
-                    size_t cap = len < SFX_NATIVE_MAX_FRAMES ? len : SFX_NATIVE_MAX_FRAMES;
+                    size_t cap = len < sfx_max_frames(sfx) ? len : sfx_max_frames(sfx);
                     for (size_t k = 0; k < cap; ++k) {
                         int16_t s = (int16_t)((int)pcm[k] * 96);
                         sfx->stereo_scratch[2u * k] = s;

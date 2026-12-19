@@ -37,8 +37,6 @@
 #define PAD_JUMP 0x0100u
 #define PAD_START 0x0800u
 #define PAD_X 0x0040u
-#define PAD_Z 0x0010u
-#define LAFF_FIRST_JOKE 22u
 #define VILLAGE_RESCUE_GOAL 21u
 
 static const char *k_layer_names[] = {
@@ -801,8 +799,6 @@ static int load_stage_layout(sidescrl_phase *phase) {
                     phase->vortex.rings[ri].y = y;
                     phase->vortex.rings[ri].kind = (next && next - address >= 36)
                                                        ? layout_word(rec + 32) : (ri & 3u);
-                    phase->vortex.rings[ri].spawn_frame = 6u + ri * 10u;
-                    phase->vortex.rings[ri].cleared = 0;
                 }
             }
             if (!strcmp(phase->stage_name, "SHADOW")) {
@@ -1040,25 +1036,8 @@ static int load_opt(cdimage *cd, const char *iso_dir, const char *file,
     return 0;
 }
 
-/* Use the duration of the existing PCM renderer to separate spoken parts. */
-static int laff_load_voice_timing(sidescrl_phase *phase, cdimage *cd) {
-    runway_sfx bank = {0};
-    if (runway_sfx_load_dir(&bank, cd, phase->iso_dir)) return -1;
-    int result = 0;
-    for (unsigned joke = 0; joke < 3u && !result; ++joke) {
-        for (unsigned part = 0; part < 3u; ++part) {
-            size_t samples = runway_sfx_joke_frames(&bank, LAFF_FIRST_JOKE + joke, part + 1u);
-            if (!samples) {
-                result = -1;
-                break;
-            }
-            phase->laff.voice_ticks[joke][part] =
-                (unsigned)((samples * 60u + RUNWAY_SFX_NATIVE_RATE - 1u) / RUNWAY_SFX_NATIVE_RATE);
-        }
-    }
-    runway_sfx_free(&bank);
-    return result;
-}
+#include "laff.inc"
+#include "vortex.inc"
 
 int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir) {
     unsigned i;
@@ -1083,10 +1062,11 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
     else if (!strcmp(phase->stage_name, "LAFF")) phase->audio_track = 0;
     else phase->audio_track = 3;
     runway_skel_init(&phase->skel);
-    /* §24: poofs on all sidescrl; denser on BAT*. */
-    stage_enemies_init_sidescrl(&phase->enemies, phase->stage_name,
-                                UNITS_PER_PIXEL);
-    stage_enemies_load_disc_sprites(cd);
+    /* Junior and the VORTEX waves have their own stage managers. */
+    if (strcmp(phase->stage_name, "VORTEX") && strcmp(phase->stage_name, "LAFF")) {
+        stage_enemies_init_sidescrl(&phase->enemies, phase->stage_name, UNITS_PER_PIXEL);
+        stage_enemies_load_disc_sprites(cd);
+    }
 
     snprintf(path, sizeof path, "%s/03CODE", iso_dir);
     if (resource_load(cd, path, &phase->code, &phase->code_size) ||
@@ -1128,8 +1108,20 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
         phase->finish_x = goal_px * UNITS_PER_PIXEL;
     }
     if (load_stage_layout(phase)) goto fail;
-    if (phase->vortex.enabled && !phase->vortex.ring_count) goto fail;
-    if (phase->laff.enabled && laff_load_voice_timing(phase, cd)) goto fail;
+    if (!strcmp(phase->stage_name, "VORTEX") &&
+        (!phase->vortex.enabled || !phase->amap || phase->amap_size < 512u * 256u ||
+         phase->map.plane_count < 2 || vortex_load(phase, phase->code, phase->code_size))) goto fail;
+    if (!strcmp(phase->stage_name, "LAFF") &&
+        (!phase->laff.enabled || phase->map.plane_count < 3 || laff_load(phase, cd))) goto fail;
+    if (phase->vortex.enabled || phase->laff.enabled) {
+        int tunnel = phase->vortex.enabled;
+        phase->scene_body = stage_body_load_joints(phase->code, phase->code_size,
+            tunnel ? 0x28ffc8u : 0x2c2450u, tunnel ? 0x26a048u : 0x29c464u,
+            tunnel ? 0x26a06cu : 0x29c488u);
+        if (!stage_body_bind_scene(phase->scene_body, phase->textures, phase->textures_size,
+                                   phase->palette, tunnel ? 0x2556a0u : 0x232318u,
+                                   tunnel ? 10.0 : 4.0)) goto fail;
+    }
     if (phase->glass.enabled) {
         unsigned pi, lit = 0u;
         for (pi = 513u; pi <= 638u; pi++) {
@@ -1139,8 +1131,8 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
         }
         phase->glass.subpalette_lit = lit;
     }
-    stage_enemies_populate_sidescrl_strip(&phase->enemies, phase->scroll_w);
-    {
+    if (!phase->vortex.enabled && !phase->laff.enabled) {
+        stage_enemies_populate_sidescrl_strip(&phase->enemies, phase->scroll_w);
         unsigned hpx = (phase->scroll_w > 480u) ? 320u : 220u;
         int32_t hpy;
         while (is_pit_col(phase, (int32_t)hpx) && hpx + 16u < phase->scroll_w) hpx += 16u;
@@ -1157,13 +1149,6 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
                                             hpy2 > 0 ? (unsigned)hpy2 : 180u,
                                             RUNWAY_DAMAGE_DEFAULT);
         }
-        if (!strcmp(phase->stage_name, "LAFF") && phase->scroll_w >= 640u) {
-            unsigned hpx3 = phase->scroll_w - 356u;
-            int32_t hpy3 = floor_px_at(phase, (int32_t)hpx3);
-            stage_enemies_add_health_pickup(&phase->enemies, hpx3,
-                                            hpy3 > 0 ? (unsigned)hpy3 : 140u,
-                                            RUNWAY_DAMAGE_DEFAULT);
-        }
     }
 
     int start_x = phase->initial.start_x, start_y = phase->initial.start_y;
@@ -1177,6 +1162,24 @@ int sidescrl_phase_load(sidescrl_phase *phase, cdimage *cd, const char *iso_dir)
         sync_from_actor(phase);
     } else {
         sidescrl_phase_spawn(phase, START_PX);
+    }
+    if (phase->laff.enabled) {
+        phase->config_table = LAFF_CONFIG_TABLE;
+        phase->body_config = phase->initial.config;
+        phase->actor.facing_left = true;
+        phase->actor.on_ground = true;
+        phase->map.camera_y = 1;
+        phase->map.planes[1].base_y = 1;
+        laff_move(phase, -(int32_t)phase->initial.start_x * 1024);
+        for (unsigned i = 0; i < 5; ++i) phase->laff.positions[i] = phase->laff.world_x;
+        phase->bones_y = (uint32_t)phase->initial.start_y * UNITS_PER_PIXEL;
+    }
+    if (phase->vortex.enabled) {
+        phase->config_table = 0x28fbf0u;
+        phase->piece_table = 0x28ebf4u;
+        phase->body_config = phase->initial.config;
+        phase->actor.on_ground = true;
+        vortex_project(phase->vortex.angle, phase->vortex.radius, &phase->actor.x, &phase->actor.y);
     }
     phase->camera_x = phase->bones_x;
     phase->finish_left = phase->bones_x > phase->finish_x;
@@ -1231,6 +1234,7 @@ void sidescrl_phase_free(sidescrl_phase *phase) {
         free(phase->anim_rgba[i]);
     for (i = 0; i < phase->layer_count && i < SIDESCRL_LAYER_MAX; i++)
         free(phase->layers[i].data);
+    free(phase->scene_body);
     free(phase->title);
     free(phase->textures);
     free(phase->code);
@@ -1509,57 +1513,6 @@ static void village_controller_step(sidescrl_phase *phase, int pulse_active) {
     }
 }
 
-/* CJunior::ToldGoodJoke (0x294780 -> CringeBrain) vs ToldBadJoke (0x2947a8 -> LaffBrain). */
-static void laff_react(sidescrl_phase *phase, int is_bad_joke) {
-    phase->laff.joke_timer = 32u;
-    if (!is_bad_joke) {
-        phase->laff.last_joke_kind = 1;
-        phase->laff.good_jokes++;
-        /* JuniorLCringe/JuniorRCringe both cue 0x29 at macro entry. */
-        runway_sfx_emit(0x29u);
-        return;
-    }
-    phase->laff.last_joke_kind = 2;
-    phase->laff.bad_jokes++;
-    phase->laff.laff_meter += 16;
-    if (phase->laff.laff_meter > 100) phase->laff.laff_meter = 100;
-    runway_skel_add(&phase->skel, 0x1000);
-    runway_sfx_emit(0x2au + (phase->laff.bad_jokes % 3u));
-}
-
-static const uint16_t laff_part_buttons[] = {PAD_A, PAD_X, PAD_Z};
-static const unsigned laff_part_host_buttons[] = {MB_PAD_A, MB_PAD_X, MB_PAD_Z};
-
-static void laff_controller_step(sidescrl_phase *phase, const saturn_pad *pad) {
-    if (!phase || !phase->laff.enabled) return;
-    if (phase->laff.speech_wait) {
-        if (!--phase->laff.speech_wait &&
-            phase->laff.joke_part == sizeof laff_part_buttons / sizeof laff_part_buttons[0]) {
-            phase->laff.joke_part = 0;
-            laff_react(phase, 1);
-        }
-        return;
-    }
-    if (phase->laff.joke_timer > 0u) {
-        phase->laff.joke_timer--;
-        return;
-    }
-    const unsigned mask = PAD_A | PAD_X | PAD_Z;
-    unsigned pressed = pad->pressed & mask;
-    if (!pressed || phase->laff.laff_meter >= 100) return;
-    unsigned part = phase->laff.joke_part;
-    if (pressed != laff_part_buttons[part] || (pad->held & mask) != pressed) {
-        phase->laff.joke_part = 0;
-        laff_react(phase, 0);
-        return;
-    }
-    /* The existing three-part voice-bank route is driven by accepted input. */
-    unsigned joke = phase->laff.bad_jokes % 3u;
-    runway_sfx_emit_joke(LAFF_FIRST_JOKE + joke, part + 1u);
-    phase->laff.speech_wait = phase->laff.voice_ticks[joke][part];
-    ++phase->laff.joke_part;
-}
-
 int sidescrl_glass_unlock_keyhole(sidescrl_phase *phase) {
     if (!phase || !phase->glass.enabled) return -1;
     phase->glass.keyhole_unlocked = 1;
@@ -1592,28 +1545,6 @@ static void glass_controller_step(sidescrl_phase *phase) {
     glass_check_shots(phase);
     if (!phase->glass.keyhole_unlocked && abs(cx - phase->glass.keyhole_x) <= 48)
         (void)sidescrl_glass_unlock_keyhole(phase);
-}
-
-static void vortex_ring_position(const sidescrl_phase *phase, unsigned ring, int *x, int *y) {
-    *x = 160 + (phase->vortex.rings[ring].x - phase->vortex.rot_x) / 3;
-    *y = 112 + (phase->vortex.rings[ring].y - phase->vortex.rot_y) / 3;
-}
-
-/* The native tunnel has ring checkpoints. Only an accepted interaction with
- * the current checkpoint advances the sequence; a missed one remains available. */
-static void vortex_controller_step(sidescrl_phase *phase, const saturn_pad *pad) {
-    if (!phase->vortex.enabled || phase->vortex.rings_done >= phase->vortex.ring_count ||
-        !(pad->pressed & PAD_C)) return;
-    unsigned ring = phase->vortex.rings_done;
-    if (phase->vortex.rings[ring].cleared || phase->frames < phase->vortex.rings[ring].spawn_frame) return;
-    int x, y;
-    vortex_ring_position(phase, ring, &x, &y);
-    int actor_x = phase->actor.x + ACTOR_HALF_W - (int)view_left(phase);
-    if (abs(actor_x - x) > 12 || abs(phase->fly_y_px - y) > 12) return;
-    phase->vortex.rings[ring].cleared = 1;
-    phase->vortex.rings_done++;
-    if (phase->vortex.rings_done == phase->vortex.ring_count)
-        phase->vortex.exit_unlocked = 1;
 }
 
 int sidescrl_shadow_complete_trial(sidescrl_phase *phase, int trial_idx) {
@@ -1652,10 +1583,6 @@ static void shadow_controller_step(sidescrl_phase *phase, int crouch, int32_t pr
 
 static void sidescrl_end_sound(const sidescrl_phase *phase, unsigned lost) {
     if (!phase->stage_name[0]) return;
-    if (phase->laff.enabled) {
-        runway_sfx_emit(lost ? 0x29u : 0x2cu);
-        return;
-    }
     runway_sfx_emit((phase->body_config ? 0x17u : 0x18u) + lost);
 }
 
@@ -1682,17 +1609,38 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
 
     phase->frames++;
     runway_skel_tick_cooldown(&phase->skel);
+    /* Tunnel and stage performances own movement, damage and exit. The
+     * platform solver and generic spawners must not run underneath them. */
+    if (phase->laff.enabled || phase->vortex.enabled) {
+        if (phase->laff.enabled) {
+            laff_controller_step(phase, pad);
+            phase->laff.positions[phase->frames % 5u] = phase->laff.world_x;
+        } else {
+            vortex_controller_step(phase, pad);
+            phase->bones_x = (uint32_t)phase->actor.x * UNITS_PER_PIXEL;
+            phase->bones_y = (uint32_t)phase->actor.y * UNITS_PER_PIXEL;
+            phase->body_config = phase->vortex.order[phase->vortex.config].config;
+        }
+        if (phase->skel.died) {
+            phase->state = SIDESCRL_ST_LOST;
+            runway_sfx_emit(0x19);
+        } else if (!sidescrl_phase_boss_remaining(phase)) phase->state = SIDESCRL_ST_FINISHED;
+        snprintf(phase->status, sizeof phase->status, "%s %s parts=%u jokes=%u hits=%u",
+                 phase->stage_name, phase->skel.died ? "lost" :
+                 phase->state == SIDESCRL_ST_FINISHED ? "finished (EndLevel win)" : "playing",
+                 phase->vortex.restored, phase->laff.good_jokes, phase->hazard_hits);
+        return sidescrl_phase_render(phase);
+    }
     prev_ax = phase->actor.x;
 
     {
         /* One unified step: walk, wall clamp, jump, slope, crouch and gravity. */
         const bool live_stage = (phase->stage_name[0] != '\0');
-        const bool is_vortex = (strcmp(phase->stage_name, "VORTEX") == 0);
         const bool was_on_ground = phase->actor.on_ground;
         SidescrlActor *a = &phase->actor;
         int32_t prev_foot_y = a->y + ACTOR_FEET;
         int32_t prev_vy = a->vy;
-        int crouch = (!is_vortex && a->on_ground && (held & PAD_DOWN)) ? 1 : 0;
+        int crouch = (a->on_ground && (held & PAD_DOWN)) ? 1 : 0;
         int32_t walk_dir = crouch ? 0 : ((held & PAD_RIGHT) ? 1 : ((held & PAD_LEFT) ? -1 : 0));
         if (phase->walk_root) {
             if (a->on_ground && !walk_dir) phase->walk_tick = 0;
@@ -1701,7 +1649,7 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
             a->walk_speed = ((int)(root & 1023u) - 512) * 128;
         }
         unsigned jump_button = phase->body_config ? PAD_C : PAD_JUMP;
-        bool jump_edge = (!crouch && !is_vortex && (pad->pressed & jump_button) != 0);
+        bool jump_edge = (!crouch && (pad->pressed & jump_button) != 0);
         int valley_vault = (!phase->body_config && !strcmp(phase->stage_name, "VALLEY") &&
                             (held & PAD_X) != 0);
         int was_tall = phase->tall;
@@ -1780,28 +1728,6 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
 
         if (phase->body_config && bat_climb(phase, pad)) {
             /* The latch owns motion until release or completion of the pull-up. */
-        } else if (is_vortex) {
-            int nx;
-            if (phase->fly_y_px == 0) phase->fly_y_px = 112;
-            if (walk_dir != 0) a->facing_left = (walk_dir < 0);
-            a->vx = walk_dir * sidescrl_project_impulse(a, SIDESCRL_MOTION_WALK_MAX);
-            nx = a->x + walk_dir * 3;
-            if (nx < EDGE_MARGIN) nx = EDGE_MARGIN;
-            if (phase->scroll_w > (unsigned)EDGE_MARGIN &&
-                nx > (int)phase->scroll_w - EDGE_MARGIN)
-                nx = (int)phase->scroll_w - EDGE_MARGIN;
-            a->x = nx;
-            a->rem_x = 0;
-            if (held & PAD_UP) phase->fly_y_px -= 2;
-            if (held & PAD_DOWN) phase->fly_y_px += 2;
-            if (phase->fly_y_px < 48) phase->fly_y_px = 48;
-            if (phase->fly_y_px > 172) phase->fly_y_px = 172;
-            a->y = phase->fly_y_px - ACTOR_FEET;
-            a->vy = 0;
-            a->rem_y = 0;
-            a->on_ground = true;
-            a->jumping = false;
-            a->pose = SIDESCRL_POSE_STAND;
         } else {
             if (live_stage) {
                 if (a->on_ground) {
@@ -1934,12 +1860,11 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
         if (!was_tall && phase->tall) {
             phase->sfx_flags |= RUNWAY_SFX_FLAG_TALL;
             if (live_stage)
-                runway_sfx_emit(phase->laff.enabled ? 0x2eu : 0x0cu);
+                runway_sfx_emit(0x0cu);
         }
         if ((phase->sfx_flags & RUNWAY_SFX_FLAG_JUMP) && live_stage) {
             /* Spring_Brain loads the same note at different IDs in these banks. */
-            unsigned event = phase->laff.enabled ? 0x30u :
-                             phase->body_config ? 0x22u :
+            unsigned event = phase->body_config ? 0x22u :
                              !strcmp(phase->stage_name, "VALLEY") ? 0x2au : 0x23u;
             runway_sfx_emit(event);
         }
@@ -1947,16 +1872,12 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
             phase->walk_tick = (phase->walk_tick + 1) % VALLEY_WALK_TICKS;
         phase->walk_dist += (uint32_t)(a->x >= prev_ax ? (a->x - prev_ax) : (prev_ax - a->x)) *
                             UNITS_PER_PIXEL;
-        phase->state = is_vortex
-                           ? (a->vx != 0 || (held & (PAD_UP | PAD_DOWN)) ? SIDESCRL_ST_WALK : SIDESCRL_ST_STAND)
-                           : (!a->on_ground ? SIDESCRL_ST_AIR
-                                            : (a->vx != 0 ? SIDESCRL_ST_WALK : SIDESCRL_ST_STAND));
+        phase->state = !a->on_ground ? SIDESCRL_ST_AIR
+                                       : a->vx ? SIDESCRL_ST_WALK : SIDESCRL_ST_STAND;
         if (phase->body_config) bat_collect(phase, pad);
         valley_triggers_step(phase, prev_vy);
         mauso_controller_step(phase);
         sync_from_actor(phase);
-        if (is_vortex)
-            phase->ground_y = (uint32_t)phase->fly_y_px * UNITS_PER_PIXEL;
         glass_controller_step(phase);
         shadow_controller_step(phase, crouch, prev_ax);
         if (phase->skel.died) {
@@ -1969,12 +1890,12 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
         }
     }
 
-    if (!phase->laff.enabled && (pad->pressed & (phase->body_config ? PAD_JUMP : PAD_C)) &&
+    if ((pad->pressed & (phase->body_config ? PAD_JUMP : PAD_C)) &&
         stage_enemies_fire_blues(&phase->enemies, phase->bones_x,
                                  phase->bones_y, phase->facing, 0)) {
         phase->sfx_flags |= RUNWAY_SFX_FLAG_C;
     }
-    if (!phase->laff.enabled && !phase->body_config && (pad->pressed & PAD_A) &&
+    if (!phase->body_config && (pad->pressed & PAD_A) &&
         stage_enemies_fire_blues(&phase->enemies, phase->bones_x,
                                  phase->bones_y, phase->facing, 1)) {
         phase->sfx_flags |= RUNWAY_SFX_FLAG_C;
@@ -1986,15 +1907,12 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
         int32_t dx = (int32_t)(phase->bones_x - phase->camera_x) / 8;
         phase->camera_x += (uint32_t)dx;
     }
-    vortex_controller_step(phase, pad);
 
     if (phase->anim_count > 0) {
         if (phase->state == SIDESCRL_ST_WALK && (phase->frames & 3u) == 0) {
             phase->anim_index = (phase->anim_index + 1) % phase->anim_count;
             if (phase->anim_index == 0 && phase->actor.on_ground && phase->actor.x != prev_ax) {
                 phase->sfx_flags |= RUNWAY_SFX_FLAG_WALK;
-                if (phase->laff.enabled && phase->stage_name[0])
-                    runway_sfx_emit(0x2du);
             }
         }
         phase->sprite_rgba = phase->anim_rgba[phase->anim_index];
@@ -2039,7 +1957,7 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
         }
         int died = stage_enemies_step_player_bounded(&phase->enemies, &phase->skel, phase->bones_x,
                                                     phase->bones_y, phase->ground_y, phase->tall,
-                                                    phase->airborne, NULL, !phase->laff.enabled, bounds);
+                                                    phase->airborne, NULL, 1, bounds);
         if (phase->body_config) {
             /* Player shots are resolved before contact damage, as in the BAT3 trace. */
             for (unsigned i = 0; i < phase->enemies.count; i++) {
@@ -2049,10 +1967,7 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
             }
         }
         if (could_take_hit && phase->enemies.hits_applied != prev_hits && phase->stage_name[0]) {
-            /* Hit_Generic differs by overlay; VORTEX and LAFF override it. */
-            unsigned event = phase->laff.enabled ? 0x29u :
-                             phase->body_config ? 0x1au :
-                             phase->vortex.enabled ? 0x2cu : 0x1bu;
+            unsigned event = phase->body_config ? 0x1au : 0x1bu;
             runway_sfx_emit(event);
         }
         if (died) {
@@ -2064,7 +1979,6 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
                      phase->hazard_hits, phase->enemies.count);
             return sidescrl_phase_render(phase);
         }
-        laff_controller_step(phase, pad);
         if (phase->stage_name[0] != '\0' && !phase->skel.died &&
             phase->skel.skeletism < prev_skel) {
             if (phase->body_config) bat_detach_on_hit(phase);
@@ -2080,7 +1994,6 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
             }
             phase->hurt_timer = 18u;
             if (!pit_close && phase->actor.on_ground &&
-                strcmp(phase->stage_name, "VORTEX") != 0 &&
                 !is_pit_col(phase, kb_col)) {
                 phase->knockback_vx = -phase->facing * (SIDESCRL_MOTION_WALK_MAX / 2);
                 phase->actor.vy = -8800;
@@ -2105,8 +2018,6 @@ int sidescrl_phase_step(sidescrl_phase *phase, const saturn_pad *pad) {
                        (phase->mauso.bf_taken || phase->bones_x >= phase->finish_x));
         else if (phase->village.enabled)
             at_exit = phase->village.little_guys_saved >= VILLAGE_RESCUE_GOAL;
-        else if (phase->laff.enabled)
-            at_exit = phase->laff.laff_meter >= 100 && !phase->laff.speech_wait && !phase->laff.joke_timer;
         else if (phase->finish_width) {
             int x = phase->actor.x + ACTOR_HALF_W - (int)(phase->finish_x / UNITS_PER_PIXEL);
             int y = phase->actor.y + ACTOR_FEET - phase->initial.hit.bot_right_y - phase->finish_y;
@@ -2180,25 +2091,6 @@ static void ss_draw_bat_bird(uint8_t *dst, int dx, unsigned frames) {
     ss_draw_disc(dst, SCR_W, SCR_H, bx - 4, by + flap, 2, 120, 225, 255, 220);
 }
 
-static void ss_draw_vortex_rings(uint8_t *dst, unsigned frames) {
-    int k;
-    for (k = 0; k < 4; k++) {
-        int p = (int)((frames * 2u + (unsigned)k * 16u) % 64u);
-        int rad = 12 + p;
-        int a = 95 - (p * 75) / 64;
-        int sx;
-        for (sx = -rad; sx <= rad; sx += 2) {
-            int y2 = rad * rad - sx * sx;
-            int sry = 0;
-            int sy;
-            while ((sry + 1) * (sry + 1) <= y2) sry++;
-            sy = (sry * 3) / 4;
-            ss_blend_px(dst, SCR_W, SCR_H, 160 + sx, 108 - sy, 90, 220, 255, a);
-            ss_blend_px(dst, SCR_W, SCR_H, 160 + sx, 108 + sy, 185, 130, 255, a);
-        }
-    }
-}
-
 static void ss_draw_shadow_eyes(uint8_t *dst, unsigned eye_phase) {
     uint8_t cr = 75, cg = 225, cb = 110;
     int r = 4;
@@ -2222,6 +2114,10 @@ static void ss_draw_shadow_eyes(uint8_t *dst, unsigned eye_phase) {
     ss_draw_disc(dst, SCR_W, SCR_H, 282, 36, r, cr, cg, cb, 235);
 }
 
+#include "vortex_draw.inc"
+#include "performance_draw.inc"
+#include "laff_light.inc"
+
 int sidescrl_phase_render(sidescrl_phase *phase) {
     unsigned src_x;
     int dx, dy;
@@ -2229,6 +2125,18 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
     unsigned boss_rem;
     if (!phase || !phase->frame_rgba || !phase->scroll_rgba || !phase->sprite_rgba)
         return -1;
+    if (phase->vortex.enabled || phase->laff.enabled) {
+        if (phase->vortex.enabled) {
+            vortex_draw(phase);
+            vortex_body_draw(phase);
+        } else {
+            laff_draw(phase);
+            laff_light_draw(phase);
+        }
+        runway_compose_hud_pause(phase->frame_rgba, SCR_W, SCR_H, NULL, 0, 0,
+                                 phase->state == SIDESCRL_ST_PAUSED);
+        return 0;
+    }
     stage_enemies_reset_bones_pose();
     boss_rem = sidescrl_phase_boss_remaining(phase);
     /*
@@ -2243,37 +2151,24 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
     const uint8_t *floor_for_view = phase->map.floor_py;
     src_x = view_left(phase);
     if (phase->map.plane_count > 0) {
-        int is_vortex_map = (strcmp(phase->stage_name, "VORTEX") == 0);
-        if (is_vortex_map) {
-            unsigned pi;
-            int ph0 = (int)((phase->frames >> 2) & 15u);
-            int sway = (ph0 < 8 ? ph0 - 4 : 12 - ph0);
-            for (pi = 0; pi < phase->map.plane_count && pi < SCRL_PLANE_MAX; pi++) {
-                scrl_plane *vp = &phase->map.planes[pi];
-                int32_t cx = (vp->pixel_w > SCR_W) ? (int32_t)((vp->pixel_w - SCR_W) / 2u) : 0;
-                vp->base_x = cx + ((pi == 0u) ? sway : (sway / 2));
+        if (phase->map.vcam_on) {
+            int x;
+            for (x = 0; x < (int)phase->map.strip_w; x++) {
+                int fy = (int)phase->map.vfloor[x] - phase->map.camera_y;
+                if (phase->map.floor_py[x] == SCRL_FLOOR_PIT) fy = SCRL_FLOOR_PIT;
+                else if (fy < 1) fy = 1;
+                else if (fy > (int)SCR_H - 1) fy = (int)SCR_H - 1;
+                view_floor[x] = (uint8_t)fy;
             }
-            scrl_map_draw(&phase->map, phase->palette, phase->frame_rgba, SCR_W, SCR_H, 0u);
+            floor_for_view = view_floor;
         } else {
-            if (phase->map.vcam_on) {
-                int x;
-                for (x = 0; x < (int)phase->map.strip_w; x++) {
-                    int fy = (int)phase->map.vfloor[x] - phase->map.camera_y;
-                    if (phase->map.floor_py[x] == SCRL_FLOOR_PIT) fy = SCRL_FLOOR_PIT;
-                    else if (fy < 1) fy = 1;
-                    else if (fy > (int)SCR_H - 1) fy = (int)SCR_H - 1;
-                    view_floor[x] = (uint8_t)fy;
-                }
-                floor_for_view = view_floor;
-            } else {
-                int cy_tgt = camera_y_target(phase, src_x);
-                int cy_d = cy_tgt - phase->map.camera_y;
-                if (cy_d > CAMERA_Y_EASE) cy_d = CAMERA_Y_EASE;
-                if (cy_d < -CAMERA_Y_EASE) cy_d = -CAMERA_Y_EASE;
-                phase->map.camera_y += cy_d;
-            }
-            scrl_map_draw(&phase->map, phase->palette, phase->frame_rgba, SCR_W, SCR_H, src_x);
+            int cy_tgt = camera_y_target(phase, src_x);
+            int cy_d = cy_tgt - phase->map.camera_y;
+            if (cy_d > CAMERA_Y_EASE) cy_d = CAMERA_Y_EASE;
+            if (cy_d < -CAMERA_Y_EASE) cy_d = -CAMERA_Y_EASE;
+            phase->map.camera_y += cy_d;
         }
+        scrl_map_draw(&phase->map, phase->palette, phase->frame_rgba, SCR_W, SCR_H, src_x);
     } else {
         unsigned y, x;
         for (y = 0; y < SCR_H; y++) {
@@ -2298,16 +2193,13 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
                   floor_for_view[bpx] < 224u)
                      ? (int)floor_for_view[bpx]
                      : (int)(phase->ground_y / UNITS_PER_PIXEL);
-        int is_vortex = !strcmp(phase->stage_name, "VORTEX");
         int is_village = !strcmp(phase->stage_name, "VILLAGE");
         int is_bat = !strcmp(phase->stage_name, "BAT1") ||
                      !strcmp(phase->stage_name, "BAT2") ||
                      !strcmp(phase->stage_name, "BAT3");
-        int draw_airborne = (phase->state == SIDESCRL_ST_AIR) || is_vortex;
+        int draw_airborne = (phase->state == SIDESCRL_ST_AIR);
         unsigned bones_anim;
-        if (is_vortex) {
-            bones_anim = (phase->frames / 6u) & 3u;
-        } else if (phase->state == SIDESCRL_ST_AIR) {
+        if (phase->state == SIDESCRL_ST_AIR) {
             int32_t u = (int32_t)UNITS_PER_PIXEL;
             bones_anim = (phase->vel_y < -3 * u) ? 0u
                        : (phase->vel_y < 0)      ? 1u
@@ -2321,8 +2213,6 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
         } else {
             bones_anim = 0u;
         }
-        if (is_vortex)
-            ss_draw_vortex_rings(phase->frame_rgba, phase->frames);
         if (is_bat)
             ss_draw_bat_bird(phase->frame_rgba, dx, phase->frames);
         if (!strcmp(phase->stage_name, "GLASS")) {
@@ -2359,30 +2249,6 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
                              unlocked ? 155u : 75u, 225);
                 ss_draw_disc(phase->frame_rgba, SCR_W, SCR_H, kx, ky, 3,
                              15, 20, 35, unlocked ? 90 : 235);
-            }
-        }
-        if (phase->vortex.enabled) {
-            unsigned ri;
-            for (ri = 0; ri < phase->vortex.ring_count; ri++) {
-                int rx, ry, age, rad;
-                if (phase->vortex.rings[ri].cleared ||
-                    phase->frames < phase->vortex.rings[ri].spawn_frame)
-                    continue;
-                age = (int)(phase->frames - phase->vortex.rings[ri].spawn_frame);
-                if (ri != phase->vortex.rings_done && age >= 12) continue;
-                rad = 8 + (age < 6 ? age : 6) * 4;
-                vortex_ring_position(phase, ri, &rx, &ry);
-                ss_draw_disc(phase->frame_rgba, SCR_W, SCR_H, rx, ry, rad,
-                             115, 225, 255, ri == phase->vortex.rings_done ? 180 : 75);
-                if (ri == phase->vortex.rings_done)
-                    mb_font_draw_text_shadow(phase->frame_rgba, SCR_W, SCR_H, rx - 3, ry - 4,
-                                             "C", 255, 255, 255, 12, 12, 12, 1);
-            }
-            if (phase->vortex.ring_count > 0u) {
-                int fill_w = (int)((phase->vortex.rings_done * 64u) / phase->vortex.ring_count);
-                for (int px = 0; px < fill_w; px++)
-                    for (int py = 0; py < 4; py++)
-                        ss_blend_px(phase->frame_rgba, SCR_W, SCR_H, 16 + px, 16 + py, 100, 225, 255, 215);
             }
         }
         if (phase->plat_count > 0u) {
@@ -2533,21 +2399,6 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
                 ss_draw_disc(phase->frame_rgba, SCR_W, SCR_H, mx, my - 5, 4, 90, 235, 195, 225);
             }
         }
-        if (phase->laff.enabled) {
-            unsigned lk;
-            int laugh_bob = (phase->laff.joke_timer > 0u && phase->laff.last_joke_kind == 2)
-                                ? ((phase->frames & 4u) ? -3 : 1)
-                                : 0;
-            for (lk = 0; lk < phase->laff.skel_count; lk++) {
-                int lx = (int)phase->laff.skel_x[lk] - (int)src_x;
-                int ly = (int)phase->laff.skel_y[lk] - phase->map.camera_y + laugh_bob;
-                if (lx < -12 || lx >= (int)SCR_W + 12) continue;
-                ss_draw_disc(phase->frame_rgba, SCR_W, SCR_H, lx, ly - 8, 3, 210, 220, 235, 175);
-            }
-            for (int px = 0; px < (phase->laff.laff_meter * 64) / 100; px++)
-                for (int py = 0; py < 4; py++)
-                    ss_blend_px(phase->frame_rgba, SCR_W, SCR_H, 232 + px, 16 + py, 85, 235, 120, 220);
-        }
         stage_enemies_render_ex(&phase->enemies, NULL, phase->frame_rgba, SCR_W, SCR_H,
                                 src_x, 0, (int)(phase->ground_y / UNITS_PER_PIXEL),
                                 floor_for_view, phase->map.strip_w, 0);
@@ -2575,34 +2426,13 @@ int sidescrl_phase_render(sidescrl_phase *phase) {
                                            phase->village.little_guys_saved,
                                            VILLAGE_RESCUE_GOAL, phase->frames);
         }
-        if (!strcmp(phase->stage_name, "LAFF")) {
-            stage_enemies_draw_laff_meter(phase->frame_rgba, SCR_W, SCR_H,
-                                          100 - phase->laff.laff_meter, 100,
-                                          phase->frames);
-        }
     }
     stage_enemies_draw_hud_skelbar(phase->frame_rgba, SCR_W, SCR_H,
-                                   phase->skel.segments, RUNWAY_SKEL_SEGMENTS,
-                                   214, 6);
+                                   phase->skel.segments, RUNWAY_SKEL_SEGMENTS, 214, 6);
     if (phase->stage_name[0]) {
-        if (!strcmp(phase->stage_name, "LAFF")) {
-            snprintf(hud_txt, sizeof hud_txt,
-                     phase->laff.speech_wait || phase->laff.joke_timer
-                         ? "LAFF %d%%  WAIT  %u/3" : "LAFF %d%%  A X Z  %u/3",
-                     phase->laff.laff_meter, phase->laff.joke_part);
-            mb_font_draw_text_shadow(phase->frame_rgba, SCR_W, SCR_H, 8, 8,
-                                     hud_txt,
-                                     boss_rem > 0 ? 255 : 120,
-                                     boss_rem > 0 ? 130 : 245,
-                                     boss_rem > 0 ? 110 : 140,
-                                     16, 12, 8, 1);
-            mb_font_draw_text_shadow(phase->frame_rgba, SCR_W, SCR_H, 8, 18,
-                                     "KEY Z V N", 245, 225, 130, 16, 12, 8, 1);
-        } else {
-            snprintf(hud_txt, sizeof hud_txt, "%s", phase->stage_name);
-            mb_font_draw_text_shadow(phase->frame_rgba, SCR_W, SCR_H, 8, 8,
-                                     hud_txt, 245, 225, 130, 16, 12, 8, 1);
-        }
+        snprintf(hud_txt, sizeof hud_txt, "%s", phase->stage_name);
+        mb_font_draw_text_shadow(phase->frame_rgba, SCR_W, SCR_H, 8, 8,
+                                 hud_txt, 245, 225, 130, 16, 12, 8, 1);
     }
     runway_compose_hud_pause(phase->frame_rgba, SCR_W, SCR_H, NULL, 0, 0,
                              phase->state == SIDESCRL_ST_PAUSED);
@@ -2621,20 +2451,15 @@ unsigned sidescrl_phase_boss_remaining(const sidescrl_phase *phase) {
         return (phase->mauso.phase != 3) ? 1u : 0u;
     if (phase->glass.enabled && !phase->glass.keyhole_unlocked)
         return 1u;
-    if (phase->vortex.enabled) {
-        if (!phase->vortex.ring_count || !phase->vortex.exit_unlocked ||
-            phase->vortex.rings_done != phase->vortex.ring_count) return 1u;
-        for (unsigned i = 0; i < phase->vortex.ring_count; ++i) {
-            if (!phase->vortex.rings[i].cleared) return 1u;
-        }
-        return 0u;
-    }
+    if (phase->vortex.enabled)
+        return !phase->vortex.exit_unlocked || phase->vortex.config != 0 ||
+               phase->vortex.restored != 6 || !phase->vortex.broken;
     if (phase->village.enabled)
         return phase->village.little_guys_saved < VILLAGE_RESCUE_GOAL;
     if (phase->shadow.enabled && (!phase->shadow.config_ok || phase->shadow.trials <= 6))
         return 1u;
     if (phase->laff.enabled)
-        return phase->laff.laff_meter < 100 || phase->laff.speech_wait || phase->laff.joke_timer;
+        return !phase->laff.won || phase->laff.good_jokes != 8;
     return stage_enemies_laff_boss_alive(&phase->enemies) ? 1u : 0u;
 }
 
@@ -2858,36 +2683,24 @@ static unsigned batwood_autoplay(const sidescrl_phase *p, unsigned frame) {
     return 0;
 }
 
+unsigned sidescrl_phase_autoplay_frame_limit(const sidescrl_phase *phase) {
+    /* Bound the test controller, never the player's time in either stage. */
+    if (phase->laff.enabled) return 8u * (5u * (360u + 90u) + 60u + 204u) + 600u;
+    if (phase->vortex.enabled) return phase->vortex.period * 4u;
+    return phase->scroll_w > 5000u ? phase->scroll_w : 5000u;
+}
+
 unsigned sidescrl_phase_autoplay_buttons(const sidescrl_phase *phase,
                                          unsigned frame) {
     unsigned btn = MB_PAD_RIGHT;
     unsigned cur_px, cur_y, scan;
     int want_jump = 0, pit_ahead = 0, want_c = 0, want_a = 0;
     if (!phase) return MB_PAD_RIGHT;
-    if (phase->laff.enabled) {
-        if (phase->laff.speech_wait || phase->laff.joke_timer || phase->laff.laff_meter >= 100 || (frame & 1u))
-            return 0;
-        return laff_part_host_buttons[phase->laff.joke_part];
-    }
+    if (phase->laff.enabled) return laff_autoplay(phase);
+    if (phase->vortex.enabled) return vortex_autoplay(phase);
     if (phase->exit_config) return batwood_autoplay(phase, frame);
     cur_px = phase->bones_x / UNITS_PER_PIXEL;
     cur_y = phase->bones_y / UNITS_PER_PIXEL;
-    if (phase->vortex.enabled && phase->vortex.rings_done < phase->vortex.ring_count) {
-        unsigned ring = phase->vortex.rings_done;
-        int x, y;
-        vortex_ring_position(phase, ring, &x, &y);
-        int dx = x - ((int)cur_px - (int)view_left(phase));
-        int dy = y - (phase->fly_y_px ? phase->fly_y_px : 112);
-        btn = 0;
-        if (dx > 4) btn |= MB_PAD_RIGHT;
-        else if (dx < -4) btn |= MB_PAD_LEFT;
-        if (dy > 4) btn |= MB_PAD_DOWN;
-        else if (dy < -4) btn |= MB_PAD_UP;
-        if (abs(dx) <= 8 && abs(dy) <= 8 &&
-            phase->frames + 1u >= phase->vortex.rings[ring].spawn_frame && !(frame & 1u))
-            btn |= MB_PAD_C;
-        return btn;
-    }
     if (phase->village.enabled && phase->village.spider_count > 0) {
         /* Target an existing silk anchor and wait for an occupied thread. */
         int x = (int)cur_px;
@@ -3089,19 +2902,13 @@ unsigned sidescrl_phase_autoplay_buttons(const sidescrl_phase *phase,
         dx = (int32_t)(ent->x / UNITS_PER_PIXEL) - (int32_t)cur_px;
         if (dx >= -8 && dx <= 110) {
             want_c = 1;
-            if (!pit_ahead && strcmp(phase->stage_name, "VORTEX") != 0 &&
+            if (!pit_ahead &&
                 (ent->kind == STAGE_ENEMY_HAND ||
                  ent->kind == STAGE_ENEMY_LILGUYS ||
                  ent->kind == STAGE_ENEMY_ZOMBIE ||
                  ent->kind == STAGE_ENEMY_POOF_RED ||
                  ent->kind == STAGE_ENEMY_THROWN)) {
                 if (dx >= 0 && dx <= 32) want_jump = 1;
-            }
-            if (!strcmp(phase->stage_name, "VORTEX") && dx >= 0 && dx <= 72) {
-                int32_t ey = (int32_t)(ent->y / UNITS_PER_PIXEL);
-                int32_t dy_e = ey - (int32_t)cur_y;
-                if (dy_e >= -22 && dy_e <= 22)
-                    btn |= (cur_y >= 112u) ? MB_PAD_UP : MB_PAD_DOWN;
             }
             if (ent->kind == STAGE_ENEMY_SHADOW && dx >= -28 && dx <= 48)
                 want_a = 1;

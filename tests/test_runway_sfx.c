@@ -179,7 +179,8 @@ int main(void) {
     {
         const char *disc2 = getenv("MB_DISC2");
         cdimage cd2;
-        if (disc2 && cd_open(&cd2, disc2, err, sizeof err) == 0) {
+        if (disc2 && disc2[0]) {
+            CHECK(cd_open(&cd2, disc2, err, sizeof err) == 0);
             runway_sfx laff_sfx;
             const int8_t *lpcm = NULL;
             size_t llen = 0;
@@ -187,6 +188,67 @@ int main(void) {
             runway_sfx_frame jframe;
             CHECK(runway_sfx_load_dir(&laff_sfx, &cd2, "/26LAFF") == 0);
             CHECK(laff_sfx.laff_joke_count == 63u);
+            unsigned counts[6] = {0}, spoken = 0, replies = 0;
+            const int16_t *speech = NULL;
+            size_t frames = 0;
+            CHECK(runway_sfx_joke_parts(&laff_sfx, 35u) == 2u);
+            CHECK(runway_sfx_joke_parts(&laff_sfx, 22u) == 3u);
+            CHECK(runway_sfx_joke_parts(&laff_sfx, 5u) == 4u);
+            CHECK(runway_sfx_joke_parts(&laff_sfx, 24u) == 5u);
+            for (unsigned j = 0; j < laff_sfx.laff_joke_count; ++j) {
+                unsigned parts = runway_sfx_joke_parts(&laff_sfx, j);
+                CHECK(parts >= 2u && parts <= 5u);
+                ++counts[parts];
+                for (unsigned p = 1; p <= parts; ++p) {
+                    runway_sfx_begin_frame(&jframe);
+                    runway_sfx_emit_joke(j, p);
+                    runway_sfx_end_frame();
+                    CHECK(runway_sfx_take_speech(&laff_sfx, &jframe, &speech, &frames));
+                    CHECK(jframe.count == 0u && speech && frames > 100u);
+                    size_t k = 0;
+                    while (k < frames * 2u && speech[k] == 0) ++k;
+                    CHECK(k < frames * 2u);
+                    /* Split speech starts its second note after its SEQ delta.
+                     * Bank 20 also requires the bounded FFFE voice lengths. */
+                    if (j == 20u && p == 3u) CHECK(frames > 5u * RUNWAY_SFX_NATIVE_RATE);
+                    if (j == 55u && p == 5u) CHECK(frames > 8u * RUNWAY_SFX_NATIVE_RATE);
+                    ++spoken;
+                }
+                CHECK(runway_sfx_joke_frames(&laff_sfx, j, parts + 1u) == 0u);
+                for (unsigned note = 60u; note <= 72u; note += note == 60u ? 1u : 11u) {
+                    play_log direct = {0};
+                    runway_sfx_begin_frame(&jframe);
+                    runway_sfx_emit_joke_note(j, note);
+                    runway_sfx_end_frame();
+                    unsigned expected = note == 72u || (j >= 26u && j <= 32u);
+                    CHECK(runway_sfx_dispatch_events(&laff_sfx, &jframe, play_cb, &direct) == expected);
+                    CHECK(direct.n == expected && (!expected || direct.lens[0] > 100u));
+                    if (note != 72u) replies += expected;
+                }
+            }
+            CHECK(counts[2] == 1u && counts[3] == 43u && counts[4] == 12u && counts[5] == 7u);
+            CHECK(spoken == 214u && replies == 14u);
+            printf("LAFF banks=63 spoken=%u replies=%u reaction_notes=63\n", spoken, replies);
+            /* One sequence slot. Preserve notes and bank events when replacing
+             * a part or stopping speech on the same step. */
+            size_t replacement = runway_sfx_joke_frames(&laff_sfx, 24u, 5u);
+            runway_sfx_begin_frame(&jframe);
+            runway_sfx_emit_joke(22u, 1u);
+            runway_sfx_emit(0x2du);
+            runway_sfx_emit_joke_note(26u, 60u);
+            runway_sfx_emit_joke(24u, 5u);
+            runway_sfx_end_frame();
+            CHECK(runway_sfx_take_speech(&laff_sfx, &jframe, &speech, &frames));
+            CHECK(speech && frames == replacement);
+            CHECK(jframe.count == 2u && jframe.commands[0].bank == 0x2du &&
+                  jframe.commands[1].note == 60u && jframe.commands[1].velocity == 127u);
+            CHECK(!runway_sfx_take_speech(&laff_sfx, &jframe, &speech, &frames));
+            runway_sfx_begin_frame(&jframe);
+            runway_sfx_emit_joke(22u, 1u);
+            runway_sfx_stop_joke();
+            runway_sfx_end_frame();
+            CHECK(runway_sfx_take_speech(&laff_sfx, &jframe, &speech, &frames));
+            CHECK(!speech && frames == 0u && jframe.count == 0u);
             CHECK(runway_sfx_event_pcm(&laff_sfx, 0x29u, &lpcm, &llen) == 0 && llen > 100u);
             CHECK(runway_sfx_event_pcm(&laff_sfx, 0x2au, &lpcm, &llen) == 0 && llen > 100u);
             CHECK(runway_sfx_event_pcm(&laff_sfx, 0x2du, &lpcm, &llen) == 0 && llen > 100u);
@@ -199,9 +261,15 @@ int main(void) {
             runway_sfx_begin_frame(&jframe);
             runway_sfx_emit_joke(256u, 1u);
             runway_sfx_emit_joke(22u, 0u);
-            runway_sfx_emit_joke(22u, 4u);
+            runway_sfx_emit_joke(22u, 6u);
+            runway_sfx_emit_joke_note(22u, 62u);
             runway_sfx_end_frame();
             CHECK(jframe.count == 0u);
+            runway_sfx_begin_frame(&jframe);
+            runway_sfx_emit_joke(22u, 4u); /* bank 22 has only three parts */
+            runway_sfx_end_frame();
+            CHECK(runway_sfx_dispatch_events(&laff_sfx, &jframe, play_cb, &jlog) == 0u);
+            CHECK(jlog.n == 1u);
             runway_sfx_begin_frame(&jframe);
             runway_sfx_emit_joke(laff_sfx.laff_joke_count, 1u);
             runway_sfx_end_frame();

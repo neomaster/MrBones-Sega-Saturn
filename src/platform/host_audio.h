@@ -31,5 +31,10 @@ void host_audio_mono_downmix(int16_t *pcm, size_t frames);
 int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate);
 /* Fire-and-forget interleaved stereo signed PCM16 at `rate` Hz (44100 Hz native). */
 int host_audio_play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned rate);
+/* Replace the spoken sequence at 44.1 kHz. NULL,0 stops only that slot. */
+int host_audio_set_speech(const int16_t *stereo_pcm, size_t frames);
+/* Pause/resume the SFX mixer or discard its queued voices on stage exit. */
+void host_audio_pause_sfx(int paused);
+void host_audio_stop_sfx(void);
 
 #endif

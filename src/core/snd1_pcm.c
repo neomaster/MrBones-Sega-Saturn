@@ -170,6 +170,15 @@ int snd1_ton_layer(const snd1_span *span, unsigned voice, uint8_t note,
         size_t start = voice_be32(layer + 2u) & 0xfffffu;
         unsigned pcm8 = (layer[3] >> 4u) & 1u;
         size_t count = (size_t)voice_be16(layer + 8u) + 1u;
+        /* Non-looped LAFF bank 20 uses FFFE/FFFE instead of a sample end
+         * on notes 44 and 45. Keep both within their own PCM regions. */
+        if (pcm8 && !(layer[3] & 0x60u) && voice_be32(layer + 6u) == 0xfffefffeu) {
+            for (unsigned j = 0; j < layers; ++j) {
+                size_t next = voice_be32(header + 4u + j * 32u + 2u) & 0xfffffu;
+                if (next > start && next < span->size && next - start < count)
+                    count = next - start;
+            }
+        }
         size_t bytes = count * (pcm8 ? 1u : 2u);
         /* Samples must not point back into their own voice descriptor. */
         if (start < (size_t)(header - span->data) + 4u + layers * 32u ||

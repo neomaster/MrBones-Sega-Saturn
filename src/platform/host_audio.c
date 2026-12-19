@@ -544,15 +544,36 @@ typedef struct {
     size_t frames;
     uint64_t position;
     unsigned rate;
+    int speech;
 } sfx_voice;
 
 static SRWLOCK sfx_lock = SRWLOCK_INIT;
 static sfx_voice sfx_voices[SFX_MAX_VOICES];
 static int sfx_running;
+static int sfx_paused;
 
 static void free_sfx_voice(sfx_voice *voice) {
     free(voice->stereo);
     memset(voice, 0, sizeof *voice);
+}
+
+void host_audio_pause_sfx(int paused) {
+    AcquireSRWLockExclusive(&sfx_lock);
+    sfx_paused = paused != 0;
+    ReleaseSRWLockExclusive(&sfx_lock);
+}
+
+void host_audio_stop_sfx(void) {
+    AcquireSRWLockExclusive(&sfx_lock);
+    for (unsigned i = 0; i < SFX_MAX_VOICES; ++i) free_sfx_voice(&sfx_voices[i]);
+    sfx_paused = 0;
+    ReleaseSRWLockExclusive(&sfx_lock);
+}
+
+static int sfx_pending(void) {
+    for (unsigned i = 0; i < SFX_MAX_VOICES; ++i)
+        if (sfx_voices[i].stereo) return 1;
+    return 0;
 }
 
 /* One stereo output stream mixes overlapping one-shots with soft-clipping before WinMM. */
@@ -561,6 +582,14 @@ static int fill_sfx_block(int16_t *stereo_out) {
     uint32_t gain = is_muted() ? 0u : level_to_gain_q16(current_volume_level());
     int want_stereo = stereo_on();
     AcquireSRWLockExclusive(&sfx_lock);
+    if (sfx_paused) {
+        /* Preserve every cursor. Feeding silence keeps WinMM's completion
+         * event alive even when the player pauses for longer than 250 ms. */
+        used = sfx_pending();
+        memset(stereo_out, 0, SFX_BLOCK_FRAMES * 2u * sizeof *stereo_out);
+        ReleaseSRWLockExclusive(&sfx_lock);
+        return used;
+    }
     for (unsigned i = 0; i < SFX_BLOCK_FRAMES; ++i) {
         int32_t sum_l = 0, sum_r = 0;
         for (unsigned j = 0; j < SFX_MAX_VOICES; ++j) {
@@ -594,12 +623,6 @@ static int fill_sfx_block(int16_t *stereo_out) {
     }
     ReleaseSRWLockExclusive(&sfx_lock);
     return used;
-}
-
-static int sfx_pending(void) {
-    for (unsigned i = 0; i < SFX_MAX_VOICES; ++i)
-        if (sfx_voices[i].stereo) return 1;
-    return 0;
 }
 
 static DWORD WINAPI pcm8_thread(void *unused) {
@@ -675,12 +698,20 @@ done:
     return (DWORD)failed;
 }
 
-static int enqueue_sfx_stereo(int16_t *stereo, size_t frames, unsigned rate) {
+static int enqueue_sfx_stereo(int16_t *stereo, size_t frames, unsigned rate, int speech) {
     int result = -1;
     AcquireSRWLockExclusive(&sfx_lock);
+    if (speech) {
+        for (unsigned i = 0; i < SFX_MAX_VOICES; ++i)
+            if (sfx_voices[i].speech) free_sfx_voice(&sfx_voices[i]);
+        if (!stereo) {
+            ReleaseSRWLockExclusive(&sfx_lock);
+            return 0;
+        }
+    }
     for (unsigned i = 0; i < SFX_MAX_VOICES; ++i) {
         if (sfx_voices[i].stereo) continue;
-        sfx_voices[i] = (sfx_voice){stereo, frames, 0, rate};
+        sfx_voices[i] = (sfx_voice){stereo, frames, 0, rate, speech};
         if (!sfx_running) {
             HANDLE thread = CreateThread(NULL, 0, pcm8_thread, NULL, 0, NULL);
             if (!thread) {
@@ -698,10 +729,12 @@ static int enqueue_sfx_stereo(int16_t *stereo, size_t frames, unsigned rate) {
     return result;
 }
 
-int host_audio_play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned rate) {
+static int play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned rate, int speech) {
     if (!stereo_pcm || !frames || rate < 4000u || rate > 96000u) return -1;
-    if (is_muted() || current_volume_level() == 0u) return 0;
-    if (frames > 264600u) frames = 264600u;
+    if (is_muted() || current_volume_level() == 0u)
+        return speech ? enqueue_sfx_stereo(NULL, 0, rate, 1) : 0;
+    size_t capacity = (speech ? RUNWAY_SFX_SPEECH_SECONDS : 6u) * SFX_OUTPUT_RATE;
+    if (frames > capacity) frames = capacity;
     int16_t *buf = malloc(frames * 2u * sizeof *buf);
     if (!buf) return -1;
     size_t fade = frames / 16u;
@@ -721,7 +754,16 @@ int host_audio_play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned
         buf[2u * i]      = (int16_t)l;
         buf[2u * i + 1u] = (int16_t)r;
     }
-    return enqueue_sfx_stereo(buf, frames, rate);
+    return enqueue_sfx_stereo(buf, frames, rate, speech);
+}
+
+int host_audio_play_pcm16_sfx(const int16_t *stereo_pcm, size_t frames, unsigned rate) {
+    return play_pcm16_sfx(stereo_pcm, frames, rate, 0);
+}
+
+int host_audio_set_speech(const int16_t *stereo_pcm, size_t frames) {
+    if (!stereo_pcm && !frames) return enqueue_sfx_stereo(NULL, 0, SFX_OUTPUT_RATE, 1);
+    return play_pcm16_sfx(stereo_pcm, frames, SFX_OUTPUT_RATE, 1);
 }
 
 int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
@@ -740,7 +782,7 @@ int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
         }
         stereo[2u * i] = stereo[2u * i + 1u] = (int16_t)value;
     }
-    return enqueue_sfx_stereo(stereo, length, rate);
+    return enqueue_sfx_stereo(stereo, length, rate, 0);
 }
 #else
 struct host_audio { int dummy; };
@@ -758,6 +800,11 @@ void host_audio_fade_stop(host_audio *audio, unsigned duration_ms) { (void)durat
 void host_audio_set_volume(unsigned level) { (void)level; }
 void host_audio_set_muted(int muted) { (void)muted; }
 void host_audio_set_stereo(int on) { (void)on; }
+void host_audio_pause_sfx(int paused) { (void)paused; }
+void host_audio_stop_sfx(void) {}
+int host_audio_set_speech(const int16_t *stereo_pcm, size_t frames) {
+    (void)stereo_pcm; (void)frames; return -1;
+}
 int host_audio_play_pcm8(const int8_t *pcm, size_t length, unsigned rate) {
     (void)pcm; (void)length; (void)rate; return -1;
 }

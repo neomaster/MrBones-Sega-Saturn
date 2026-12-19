@@ -374,7 +374,7 @@ function Get-Tier2Tests {
     [void]$tests.Add((New-E2ETestSpec -Id 'T2-F8-02' -Tier 2 -Feature 'F8' -Title 'Negative: 26LAFF out-of-order part leaves the meter unchanged' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'LAFF negative: wrong part, part=0 meter=0 reaction=1' `
+            -RequiredOutputRegex 'LAFF negative: wrong part, part=0 meter=0 reaction=2' `
             -RequiredSourceRegex '' `
             -StageLabel '26LAFF wrong part negative'
     }))
@@ -451,20 +451,20 @@ function Get-Tier2Tests {
     }))
 
     # --- F10: 17VORTEX boundary/negative (5 tests) ---
-    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-01' -Tier 2 -Feature 'F10' -Title 'Negative: 17VORTEX Right cannot complete the native checkpoint sequence' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-01' -Tier 2 -Feature 'F10' -Title 'Negative: 17VORTEX neutral and Right lose to glass before reassembly' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'VORTEX negative: right held, checkpoints=0 locked=1' `
+            -RequiredOutputRegex '(?s)VORTEX negative: neutral ticks=1922 hits=6 locked=1.*VORTEX negative: right held ticks=1922 hits=6 locked=1' `
             -RequiredSourceRegex '' `
-            -StageLabel '17VORTEX ordered checkpoint negative'
+            -StageLabel '17VORTEX glass impacts'
     }))
 
-    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-02' -Tier 2 -Feature 'F10' -Title 'Boundary: 17VORTEX free-flight vertical clamping and POOF_BLUE checks' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-02' -Tier 2 -Feature 'F10' -Title 'Boundary: 17VORTEX BlueHead pickup and paused exit countdown' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'VORTEX:.*VORTEX finished \(EndLevel win\)' `
-            -RequiredSourceRegex 'STAGE_ENEMY_POOF_BLUE' `
-            -StageLabel '17VORTEX POOF_BLUE'
+            -RequiredOutputRegex 'VORTEX:.*blue=712 ending=2584 .*VORTEX finished \(EndLevel win\)' `
+            -RequiredSourceRegex '(?s)phase\.vortex\.blue_collected.*?SIDESCRL_ST_PAUSED.*?phase\.vortex\.ending == 70u' `
+            -StageLabel '17VORTEX BlueHead and pause'
     }))
 
     [void]$tests.Add((New-E2ETestSpec -Id 'T2-F10-03' -Tier 2 -Feature 'F10' -Title 'Negative: invalid stage --level /17VORTEXX exits 1' -Body {

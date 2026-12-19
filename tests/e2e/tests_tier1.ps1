@@ -478,7 +478,7 @@ function Get-Tier1Tests {
     [void]$tests.Add((New-E2ETestSpec -Id 'T1-F8-05' -Tier 1 -Feature 'F8' -Title '26LAFF ordered input and timed reaction verification' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'LAFF sequence: jokes=7 meter=100 timed reactions verified' `
+            -RequiredOutputRegex 'LAFF sequence: jokes=8 meter=100 timed reactions verified' `
             -RequiredSourceRegex '' `
             -StageLabel '26LAFF'
     }))
@@ -570,11 +570,11 @@ function Get-Tier1Tests {
         return [PSCustomObject]@{ Passed = ($p.Valid -and $p.NonBlackCount -gt 0); Detail = "nonBlack=$($p.NonBlackCount) ($($p.Reason))" }
     }))
 
-    [void]$tests.Add((New-E2ETestSpec -Id 'T1-F10-05' -Tier 1 -Feature 'F10' -Title '17VORTEX Segment C 17 CGlass wave rings and exit unlock verification' -Body {
+    [void]$tests.Add((New-E2ETestSpec -Id 'T1-F10-05' -Tier 1 -Feature 'F10' -Title '17VORTEX six ordered attachments and delayed exit through the glass waves' -Body {
         param($BuildDir)
         return Assert-TestSidescrlLiveAndPattern -BuildDir $BuildDir `
-            -RequiredOutputRegex 'VORTEX:.*VORTEX finished \(EndLevel win\)' `
-            -RequiredSourceRegex '(?s)"/17VORTEX".*?ring_count == 17u.*?rings_done == 17u.*?exit_unlocked == 1' `
+            -RequiredOutputRegex 'VORTEX: frames=2654 w=640 restored=6 blue=712 ending=2584 VORTEX finished \(EndLevel win\)' `
+            -RequiredSourceRegex '(?s)"/17VORTEX".*?ring_count == 17u.*?restored == 6u.*?exit_unlocked == 1' `
             -StageLabel '17VORTEX'
     }))
 

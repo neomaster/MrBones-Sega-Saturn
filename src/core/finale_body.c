@@ -45,6 +45,7 @@ struct finale_body {
     unsigned joint_count, ice_mode, ice_track_mode, ice_motion_tick, ice_motion_running;
     const stage_body_pose *world_pose;
     double camera_depth, root_xyz[3];
+    unsigned ordered_frame;
     int heading;
     unsigned facing, hold;
     motion_origin pending_motion;
@@ -591,9 +592,7 @@ static void shape_draw(const finale_body *b, uint8_t *rgba, const layer *l, cons
             quad(b->backdrop, rgba, pix, &tex, wide, (ctrl >> 4) & 3u, colors, b->nbg2_mask, b->ice_mode == 2u);
     }
 }
-static void prepare_layers(finale_body *b, const finale_sprite sprites[FINALE_SPRITES_MAX]) {
-    memset(b->joints, 0, sizeof b->joints);
-    skeleton(b, b->joints);
+static void order_layers(finale_body *b, const finale_sprite sprites[FINALE_SPRITES_MAX]) {
     unsigned count = 0;
     for (unsigned i = 0; i < b->layer_count; ++i) {
         unsigned id = b->next_order[i];
@@ -626,6 +625,11 @@ static void prepare_layers(finale_body *b, const finale_sprite sprites[FINALE_SP
             b->next_order[i] = previous;
         }
     }
+}
+static void prepare_layers(finale_body *b, const finale_sprite sprites[FINALE_SPRITES_MAX]) {
+    memset(b->joints, 0, sizeof b->joints);
+    skeleton(b, b->joints);
+    order_layers(b, sprites);
 }
 static void effect_draw(const finale_body *b, uint8_t *rgba, const finale_sprite *s,
                         const uint32_t *palette) {
@@ -807,8 +811,8 @@ finale_body *stage_body_load_joints(const void *code,size_t size,uint32_t init,
     return b;
 }
 
-int stage_body_joints(finale_body *b,const stage_body_pose *pose,int32_t points[JOINTS][3]) {
-    if (!b || !pose || !points || !data(b,pose->tracks,4*(b->joint_count+1))) return 0;
+static int stage_pose(finale_body *b, const stage_body_pose *pose) {
+    if (!b || !pose || !data(b,pose->tracks,4*(b->joint_count+1))) return 0;
     uint32_t config=pose->config ? pose->config : word(b,b->init);
     if (!data(b,config,124+4*b->joint_count)) return 0;
     b->config=config;
@@ -825,9 +829,88 @@ int stage_body_joints(finale_body *b,const stage_body_pose *pose,int32_t points[
     memset(b->joints,0,sizeof b->joints);
     skeleton(b,b->joints);
     b->world_pose=NULL;
+    return 1;
+}
+
+int stage_body_joints(finale_body *b,const stage_body_pose *pose,int32_t points[JOINTS][3]) {
+    if (!points || !stage_pose(b, pose)) return 0;
     for (unsigned i=0;i<b->joint_count;++i)
         for (unsigned k=0;k<3;++k) {
             points[i][k]=(int32_t)(b->joints[i].xyz[k]*65536.);
         }
     return (int)b->joint_count;
+}
+
+/* The VORTEX and LAFF overlays use the 21-joint Bones hierarchy, but own
+ * their motion clocks, camera depth and body configuration. */
+int stage_body_bind_scene(finale_body *b, const void *textures, size_t size,
+                          const uint8_t palette_rgba[4096], uint32_t health, double depth) {
+    if (!b || b->layer_count || !textures || !palette_rgba || depth <= 0) return 0;
+    b->texture = textures;
+    b->texture_size = size;
+    b->camera_depth = depth;
+    if (!body_health(b, health)) return 0;
+    for (unsigned i = 0; i < 256; ++i) {
+        const uint8_t *c = palette_rgba + 4*i;
+        b->normal[i] = c[1] | (uint32_t)c[2] << 8 | (uint32_t)c[3] << 16;
+    }
+    memcpy(b->display_colors, b->normal, sizeof b->normal);
+    register_body_faces(b);
+    b->ordered_frame = UINT32_MAX;
+    return b->layer_count != 0;
+}
+
+/* CVBone::ManageMatrix (283c78) advances 28 bytes per shape and adds
+ * an eighth-turn about Z for each successive element of the chain. */
+void stage_body_draw_piece(finale_body *b, const stage_body_pose *pose, uint32_t piece,
+                           uint8_t *rgba) {
+    if (!b || !pose || !piece || !rgba) return;
+    double pos[4][3] = {{0}};
+    for (unsigned k = 0; k < 3; ++k) pos[0][k] = pose->origin[k] / 65536.;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *row = data(b, piece + i * 28, 28);
+        if (!row || !be32(row)) break;
+        int a[3] = {pose->rotation[0], pose->rotation[1], pose->rotation[2] + 128 * (int)i};
+        transform t = rotation(b, a);
+        for (unsigned j = 0; j < 3; ++j)
+            for (unsigned k = 0; k < 3; ++k)
+                t.v[j][k] = floor(t.v[j][k] * pose->scale) / 256.;
+        /* CAnyBone::Yeild 273322..2733ee. Segment 1 is anchored
+         * at the object itself. Segment 0 extends from this anchor.
+         * Subsequent origins depend on the preceding link's offset. */
+        if (!i && word(b, piece + 28)) {
+            memcpy(pos[1], pos[0], sizeof pos[0]);
+            memcpy(t.xyz, pos[0], sizeof t.xyz);
+            double offset[3];
+            for (unsigned k = 0; k < 3; ++k)
+                offset[k] = (int32_t)be32(row + 4 + 4*k) / 65536.;
+            rotate_point(&t, offset, pos[0]);
+        }
+        if (i && i < 3 && word(b, piece + 28 * (i + 1))) {
+            memcpy(t.xyz, pos[i - 1], sizeof t.xyz);
+            double offset[3];
+            for (unsigned k = 0; k < 3; ++k)
+                offset[k] = (int32_t)be32(row + 4 + 4*k) / 65536.;
+            rotate_point(&t, offset, pos[i + 1]);
+        }
+        memcpy(t.xyz, pos[i], sizeof t.xyz);
+        layer part = {be32(row), 0, 0.};
+        shape_draw(b, rgba, &part, &t, b->normal);
+    }
+}
+
+void stage_body_draw_pose(finale_body *b, const stage_body_pose *pose, uint8_t *rgba,
+                          unsigned segments, unsigned frame) {
+    if (!rgba || !stage_pose(b, pose)) return;
+    if (b->ordered_frame != frame) {
+        order_layers(b, NULL);
+        b->ordered_frame = frame;
+    }
+    memcpy(b->backdrop, rgba, sizeof b->backdrop);
+    for (unsigned i = 0; i < b->layer_count; ++i) {
+        const layer *face = &b->faces[b->draw_order[i]];
+        if (word(b, b->config + 124 + face->joint * 4))
+            shape_draw(b, rgba, face, &b->joints[face->joint], b->normal);
+    }
+    finale_body_draw_health(b, rgba, segments);
 }

@@ -275,6 +275,12 @@ static unsigned current_stage_sfx_flags(void) {
 static void maybe_play_sfx(void) {
     maybe_start_movie_audio();
     if (g_sfx_ok) {
+        if (g_sfx.laff_joke_count) {
+            const int16_t *speech;
+            size_t frames;
+            if (runway_sfx_take_speech(&g_sfx, &g_sfx_frame, &speech, &frames))
+                host_audio_set_speech(speech, frames);
+        }
         if (g_audio) {
             for (unsigned i = 0; i < g_sfx_frame.count; ++i) {
                 if (g_sfx_frame.commands[i].kind == 0u)
@@ -292,10 +298,17 @@ static void step_stage_with_audio(stage_runner *stage, const saturn_pad *pad) {
     runway_sfx_begin_frame(&g_sfx_frame);
     stage_runner_step(stage, pad);
     runway_sfx_end_frame();
+    if (g_sfx.laff_joke_count && stage->sidescrl_live) {
+        int paused = stage->sidescrl.state == SIDESCRL_ST_PAUSED;
+        host_audio_pause_sfx(paused);
+        if (paused) return;
+    }
     maybe_play_sfx();
+    if (g_sfx.laff_joke_count && stage_runner_done(stage)) host_audio_stop_sfx();
 }
 
 static void load_sfx_bank(const char *iso_dir) {
+    if (g_sfx.laff_joke_count) host_audio_stop_sfx();
     runway_sfx_free(&g_sfx);
     g_sfx_frame.count = 0;
     g_sfx_ok = iso_dir && runway_sfx_load_dir(&g_sfx, g_cd, iso_dir) == 0;
@@ -586,8 +599,12 @@ static int current_host_frame(int *out_movie, const char **out_help,
             : (g_mode == APP_CREDITS
                    ? "CREDITS: Esc quit"
                    : "STAGE: Arrows/WASD | Space/X=Jump | Down=Duck | C=Blues | Z=Pulse | Enter=Pause");
-    if (g_mode == APP_STAGE && g_stage && g_stage->sidescrl_live && g_stage->sidescrl.body_config)
+    if (g_mode == APP_STAGE && g_stage && g_stage->sidescrl_live && g_stage->sidescrl.exit_config)
         help = "BATWOOD: C=Jump/Hold ledge | Up=Climb | X/Space=Blues | Z=Attract bones | Enter=Pause";
+    if (g_mode == APP_STAGE && g_stage && g_stage->sidescrl_live && g_stage->sidescrl.laff.enabled)
+        help = "LAFF: Z X C V B N = A B C X Y Z | Enter=Pause";
+    if (g_mode == APP_STAGE && g_stage && g_stage->sidescrl_live && g_stage->sidescrl.vortex.enabled)
+        help = "VORTEX: Left/Right=Rotate | C=Cross tunnel | Enter=Pause";
     if (g_mode == APP_STAGE && g_stage && g_stage->kind == STAGE_KIND_FINALE && !movie)
         help = "FINALE: Arrows/WASD=Face bolt | X/Space=Fire stored charge";
     const char *status = NULL;
@@ -1040,8 +1057,8 @@ static int play_native_stage(stage_runner *stage, const char *iso, int max_frame
         unsigned duration = stage->runway.pan.count * 4u + 120u;
         if (duration > (unsigned)max_frames) max_frames = (int)duration;
     }
-    if (stage->sidescrl_live && stage->sidescrl.scroll_w > (unsigned)max_frames)
-        max_frames = (int)stage->sidescrl.scroll_w;
+    if (stage->sidescrl_live)
+        max_frames = (int)sidescrl_phase_autoplay_frame_limit(&stage->sidescrl);
     if (stage->special_live) {
         unsigned duration = special_phase_autoplay_frame_limit(&stage->special);
         if (duration > (unsigned)max_frames) max_frames = (int)duration;
@@ -2063,6 +2080,7 @@ int main(int argc, char **argv) {
 
 shutdown:
     free_paint_backbuffer();
+    if (g_sfx.laff_joke_count) host_audio_stop_sfx();
     host_audio_stop(g_movie_audio);
     g_movie_audio = NULL;
     host_audio_stop(g_audio);

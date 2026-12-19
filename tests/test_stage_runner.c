@@ -171,7 +171,7 @@ int main(void) {
         CHECK(stage_runner_begin(&runner, &disc2, 2, &cat, "/26LAFF") == 0);
         CHECK(runner.state == STAGE_RS_PLAYING);
         CHECK(runner.sidescrl_live == 1);
-        for (i = 0; i < 5000 && !stage_runner_done(&runner); i++) {
+        for (i = 0; i < (int)sidescrl_phase_autoplay_frame_limit(&runner.sidescrl) && !stage_runner_done(&runner); i++) {
             saturn_pad_update_host(&pad, sidescrl_phase_autoplay_buttons(&runner.sidescrl, (unsigned)i));
             stage_runner_step(&runner, &pad);
         }

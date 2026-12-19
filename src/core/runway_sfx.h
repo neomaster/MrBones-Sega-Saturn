@@ -30,6 +30,8 @@
 #define RUNWAY_SFX_RATE 22050u
 #define RUNWAY_SFX_NATIVE_RATE 44100u
 #define RUNWAY_SFX_FRAME_LIMIT 64u
+/* /26LAFF bank 55, part 5 has 8969 ticks at 960 ticks/s. */
+#define RUNWAY_SFX_SPEECH_SECONDS 10u
 
 typedef struct {
     uint8_t kind, bank, program, note, velocity;
@@ -47,6 +49,8 @@ void runway_sfx_emit(unsigned id);
 void runway_sfx_emit_note(unsigned channel, unsigned note, unsigned velocity);
 void runway_sfx_emit_tone(unsigned bank, unsigned program, unsigned note, unsigned velocity);
 void runway_sfx_emit_joke(unsigned joke_index, unsigned part);
+void runway_sfx_emit_joke_note(unsigned joke_index, unsigned note);
+void runway_sfx_stop_joke(void);
 
 typedef struct {
     const int8_t *pcm;
@@ -116,6 +120,12 @@ int runway_sfx_event_pcm16(runway_sfx *sfx, unsigned event_id,
                            const int16_t **stereo_pcm, size_t *frames);
 /* Frames at RUNWAY_SFX_NATIVE_RATE produced by the same spoken-cue renderer. */
 size_t runway_sfx_joke_frames(runway_sfx *sfx, unsigned joke_index, unsigned part);
+/* Banks are zero-based. Sequence zero describes the one-based spoken parts. */
+unsigned runway_sfx_joke_parts(const runway_sfx *sfx, unsigned joke_index);
+/* Split off the last command on LAFF sequence slot 0. A stop returns 1 with
+ * zero frames. Consume PCM before dispatching the remaining effects. */
+int runway_sfx_take_speech(runway_sfx *sfx, runway_sfx_frame *frame,
+                           const int16_t **pcm, size_t *frames);
 void runway_sfx_dispatch(runway_sfx *sfx, unsigned flags,
                          runway_sfx_play_fn play, void *user);
 

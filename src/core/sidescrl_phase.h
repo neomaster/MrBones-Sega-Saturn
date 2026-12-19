@@ -7,6 +7,9 @@
 #include "core/scrl_map.h"
 #include "core/sidescrl_motion.h"
 #include "core/stage_enemy.h"
+#include "core/laff_junior.h"
+#include "core/vortex.h"
+#include "core/finale_body.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -103,7 +106,6 @@ typedef struct {
     uint32_t walk_dist;
     const uint8_t *walk_root; /* VALLEY's full-body root motion in the loaded overlay */
     unsigned walk_tick;
-    int32_t fly_y_px;
     unsigned shadow_eye_phase;
     sidescrl_plat plats[48];
     unsigned plat_count;
@@ -178,7 +180,16 @@ typedef struct {
         unsigned good_jokes, bad_jokes;
         unsigned joke_timer;
         unsigned joke_part;
-        unsigned speech_wait, voice_ticks[3][3];
+        unsigned speech_wait, ready, current, elapsed, reaction, gesture_end;
+        unsigned bank, parts, walk, cheer, won;
+        uint16_t sample, previous;
+        uint64_t used;
+        unsigned transfer[63];
+        int32_t world_x, walk_start;
+        unsigned stride_tick;
+        int32_t positions[5];
+        uint16_t stride[36];
+        laff_junior junior;
     } laff;
     struct {
         int enabled;
@@ -193,19 +204,8 @@ typedef struct {
         } shards[180];
         unsigned shard_count;
     } glass;
-    struct {
-        int enabled;
-        int rot_x, rot_y;
-        unsigned ring_count;
-        struct {
-            int x, y;
-            unsigned kind, spawn_frame;
-            int cleared;
-        } rings[20];
-        unsigned rings_done;
-        int exit_unlocked;
-        int breaker_cooldown;
-    } vortex;
+    vortex_state vortex;
+    finale_body *scene_body;
     struct {
         int enabled;
         int bh_x, bh_y, bh_active;
@@ -242,6 +242,8 @@ unsigned sidescrl_phase_boss_remaining(const sidescrl_phase *phase);
 uint32_t batwood_piece(const sidescrl_phase *phase, unsigned mask);
 int batwood_exit_contact(const sidescrl_phase *phase);
 void batwood_draw(const sidescrl_phase *phase, int screen_x, int feet_y, int camera_x);
+
+unsigned sidescrl_phase_autoplay_frame_limit(const sidescrl_phase *phase);
 
 /* Autoplay bot buttons: walks right, jumps upcoming pits/hazards, fires C/A. */
 unsigned sidescrl_phase_autoplay_buttons(const sidescrl_phase *phase, unsigned frame);

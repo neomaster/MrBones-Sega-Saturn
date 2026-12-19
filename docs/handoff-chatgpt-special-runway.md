@@ -421,3 +421,117 @@ A sonda nativa da Release integrada foi vinculada novamente ao mbcore atual e re
 A Release integrada em build-static é MSVC x64 /MT, com 60/60 testes aprovados (115,78 s), zero avisos e campanha completa aprovada. O test_static_imports passou isoladamente. O dumpbin confirma KERNEL32.dll, USER32.dll, GDI32.dll, WINMM.dll e bcrypt.dll, com Delay Import Directory vazio. SHA-256 do executável integrado build-static/mrbones.exe e8e1b0568a870a1b1593580b9cc520229f79179c50d9bf433979687ada9bcde1. [Compilação](F:/MrBonesAudioQA/1cec0a0-publication/build-build-static.log) · [CTest Release](F:/MrBonesAudioQA/1cec0a0-publication/ctest-build-static.log) · [Imports](F:/MrBonesAudioQA/1cec0a0-publication/release-dumpbin.txt) · [SHA-256](F:/MrBonesAudioQA/1cec0a0-publication/release-sha256.txt)
 
 O Debug integrado em build compilou com zero avisos e passou 58/58 testes (246,56 s). Nas duas suites, MB_MUTE=1 e test_movie_audio foi excluído. A verificação E2E seletiva dos cinco casos corrigidos passou 5/5 em cada build, total de 10/10. [Compilação Debug](F:/MrBonesAudioQA/1cec0a0-publication/build-build.log) · [CTest Debug](F:/MrBonesAudioQA/1cec0a0-publication/ctest-build.log) · [E2E Debug](F:/MrBonesAudioQA/1cec0a0-publication/e2e-build.json) · [E2E Release](F:/MrBonesAudioQA/1cec0a0-publication/e2e-build-static.json)
+
+## 2026-12-18 — VORTEX e LAFF com as mesmas entradas no Ymir e no port
+
+A revisão parte de `55ed366` e substitui os critérios anteriores de 17 checkpoints e sete piadas. As duas vitórias ocorreram no mesmo quadro do original. A verificação de LAFF inclui seis recuperações completas após golpes de Junior. As 36 conexões das duas fitas coincidiram com o Saturn. A equivalência integral de imagem e áudio continua em aberto.
+
+### Referência reproduzível
+
+As ISOs americanas foram lidas de `disco1` e `disco2`. Os endereços abaixo são endereços de execução, com base do overlay em `0x232000`. A conferência usou o mapa de ligação, a desmontagem SH-2 e as chamadas observadas na sonda offline do Ymir 0.4.1.
+
+| Recurso | SHA-256 |
+| --- | --- |
+| Disco 1, `/17VORTEX/03CODE` | `8bff6726a3d8fa4cc0f26507764dea7cbeb02c9f2e6b2bfbf05fa752b3fae84e` |
+| Disco 2, `/26LAFF/03CODE` | `ab073acb0bcd93dc84b56900241ccec8484f6af30519faf51601263b04931018` |
+| Estado inicial do Ymir, slot 0 | `df644123c8c744f36a28818ba985f84c60bab65b4377c7322a55615bad88552a` |
+| Fita de vitória `va3.csv` | `35db1980e73f5d8172d5d377fe26a8f3eab0ee68d7ef52f7ff390718672886b2` |
+| Fita de vitória `la.csv` | `0eef56e4d6e61bf9eaf0cb4953708b434052c635af556aa7b310668474d6ff21` |
+
+O seletor de teste em `0x20b95c` escolhe a fase na WRAM do Ymir. A referência começa no carregamento da fase, sem exigir um percurso pela campanha. O quadro zero é a passagem por `0x203f42` em VORTEX (quadro absoluto 1018) e `0x2b680c` em LAFF (583). A sonda capturou o controle, os estados e os registros de chamada. `SCSP.SetSampleCallback` contou amostras sem abrir dispositivo de áudio. O executável Windows continua nativo.
+
+A sonda nativa foi vinculada ao mesmo `build-static/mbcore.lib` da Release. A verificação comparou as máscaras de botões de 24.917 atualizações, incluindo o trecho útil de cada fita até o resultado nativo ou o fim do ensaio. Todas conferem. Em `l2`, o arquivo `l2-actual.csv` reproduz os botões efetivamente registrados no Ymir. A vitória de LAFF foi repetida com uma fita fixa em `lfinal`, sem o controlador adaptativo usado para obter a rota. Em LAFF, o ensaio neutro adicional usou 6.300 quadros no Ymir. A comparação terminou no quadro 5.277, quando o port acusou a derrota.
+
+| Fita | Quadros | Resultado observado | Eventos de som coincidentes no mesmo quadro / Ymir |
+| --- | ---: | --- | ---: |
+| VORTEX, `va3` | 2.654 | Vitória, seis peças, nenhum dano | 102/128 |
+| VORTEX, `v3` | 1.922 | Neutro, seis impactos, derrota | 90/103 |
+| VORTEX, `v2` | 1.922 | Direita, seis impactos, derrota | 82/103 |
+| LAFF, `la` | 5.942 | Vitória, oito piadas, 30 falas | 209/209 |
+| LAFF, `le` | 550 | Três erros de ordem ou tempo, sem pontuar | 25/25 |
+| LAFF, `lr` | 1.450 | Direita, golpe no quadro 1.101, sem pontuar | 94/94 |
+| LAFF, `l2-actual` | 5.200 | Duas piadas e três golpes, sem vitória | 313/313 |
+| LAFF, `l-neutral` | 5.277 | Quatro golpes e derrota sem pontuar | 324/324 |
+
+As quatro primeiras rotas de LAFF coincidiram nos 641 disparos, inclusive na ordem dentro do quadro. No ensaio neutro, houve um evento adicional no port no último quadro jogável, conforme detalhado abaixo. Cada evento compara quadro, ID e multiplicidade de `_SoundEvent` em `0x204128`. As falas são conferidas separadamente por banco e parte em `0x200b18`, chamador `0x2b6584`. Estes resultados medem o despacho dos sons. Não houve escuta, comparação de PCM final nem teste do dispositivo WinMM durante pausa.
+
+### VORTEX
+
+- `BoneOrder` em `0x28fbf0` contém 16 configurações e até duas alternativas de encaixe por linha. `0x28ebf4` relaciona os descritores de peças às máscaras. A quebra em `0x274adc` remove seis peças. `CanIConnect` em `0x2738cc` determina as próximas configurações legais. Na vitória observada, a ordem foi 15 → 11 → 8 → 5 → 2 → 1 → 0.
+- Os 17 registros de `0x290060` descrevem 16 ondas de vidro e um reinício de 3.840 atualizações. A direção atua na velocidade angular e C inicia a travessia radial. A coleta central de `CBlueHead` ocorreu no quadro 712. O port consulta o corpo recomposto antes de completar as 70 atualizações de `TryEndingVortexLevel` em `0x27457c`. Início da saída em 2.584 e `EndLevel(0)` em `0x267818` no quadro 2.654.
+- A composição usa o mapa rotativo de `0x261760`, os vidros de `0x261240`, a caveira de `0x232454`, a hierarquia de 21 articulações, os segmentos de `0x2556a0` e as matrizes das peças soltas de `0x283c78`. O giro da saída usa as divisões inteiras de `0x274590..0x2745fa`.
+- Raio e velocidade coincidiram em todos os quadros das três rotas. Na vitória, o ângulo coincidiu em 2.484/2.654 e a configuração corporal em 2.648/2.654. Os seis instantes de montagem observados na configuração do Ymir foram 889, 1.608, 1.862, 2.088, 2.331 e 2.584. No port foram 889, 1.609, 1.863, 2.089, 2.331 e 2.583. Os outros dois desvios de configuração ocorrem na inicialização e na quebra. A colisão de `0x26895c` ainda aproxima o deslocamento animado da coluna. O quarto impacto com Direita ocorreu em 1.453 no port e 1.452 no Ymir.
+- Na vitória, as 128 chamadas coincidem por ID e ocorrência com tolerância de um quadro. Nas derrotas, o port despacha a saída `0x19` no último quadro jogável, enquanto a referência o faz no seguinte. A tolerância de um quadro da rota de vitória não se aplica a todos os sons das derrotas.
+
+### LAFF
+
+- A tabela de `0x2c247c` contém 63 registros de 132 bytes, com 13, 35 e 44 já marcados. `PickJoke` em `0x2b6698` usa o gerador compartilhado com os espectadores e Junior. Os bancos da vitória foram 22, 55, 27, 57, 53, 23, 40 e 9. A seleção e a pontuação conferiram a cada atualização das quatro primeiras fitas.
+- `PlayPhraseIfKeyDepressed` em `0x2b60ec` e `CheckEndOfPhrase` em `0x2b61c8` usam bordas de botão e as durações do overlay. O jogador usa Z, X, C, V, B e N para A, B, C, X, Y e Z, respectivamente. A primeira fala reinicia a sequência. A seguinte precisa vir depois da duração e antes de mais 90 atualizações. O banco 27 intercala duas respostas automáticas. Os erros de `le` acionaram `0x2b63fc` nos quadros 46, 144 e 374.
+- Na fita `la.csv`, as sequências manuais dos bancos foram A-X-Z, B-C-X-Z-A, A-C-B, X-C-Z-Y, B-Z-A, X-A-B, X-B-Y-A-C e Y-X-B-A. A primeira piada usa as entradas dos quadros 3, 55 e 101. Os bancos são sorteados durante a execução. Essas sequências descrevem a fita de referência e podem mudar se o tempo de resposta mudar.
+- A reação favorável em `0x2b62b8` antecede o ponto por 60 atualizações. As reações ocorreram em 234, 1.726, 2.298, 2.776, 3.532, 4.010, 4.930 e 5.418. O oitavo ponto veio em 5.478, a caminhada de saída em 5.479 e `EndLevel(0)` em `0x29531c` no quadro 5.942. O valor final do gerador foi 1.263.555.948 em ambos. Houve 221 valores intermediários diferentes e 12 posições X com diferença de um pixel.
+- Os passos usam a raiz da animação em `0x27b0c4`. A câmera apresentada tem atraso calibrado de três a quatro atualizações. O plano de iluminação C usa `11CCDB`, `12CTIL` e os parâmetros de `0x2b982c`. A mistura usa 22 partes da cena e 10 da luz. A plateia usa os 80 registros do cenário e os comandos de Junior partem de `0x2945b8`.
+- O ajuste do tempo MIDI de `17SND2` e `18SND3` fez as durações de 214/214 partes coincidirem com o cabeçalho das sequências. A fala longa do banco 55 ultrapassava o limite anterior de seis segundos. A voz agora é substituída, pausada e interrompida separadamente. Os 209 eventos da vitória conferem inclusive na ordem dentro do quadro. [Auditoria das sequências](F:/MrBonesAudioQA/55ed366-research-audio/audio-check.csv)
+- Na rota longa, Junior acertou Bones em 1.101, 3.477 e 4.869 nos dois sistemas. O port abandonou a espera fixa de 120 atualizações. A cada golpe, as seis peças saem conforme a sequência de `0x29e090`, consultando o descritor de `0x2c0f8c` e a tabela de `0x2c2120`. O sorteio de `0x2a67a4`, os intervalos de repouso e a atração em `0x2a4db8` controlam o retorno. A troca da configuração corporal em `0x2a5830` reposiciona o alvo vertical pela diferença de altura em `+0x44`. A transição `0x2bbfa4 → 0x2bbeac` eleva o tronco em 72.089 unidades. O último encaixe libera a retomada da piada em `0x2b64d6`.
+- Na repetição de `l2-actual.csv` pela sonda `trace4`, as 18 quedas, os 18 encaixes e as configurações corporais coincidiram nas três janelas de 118 quadros verificadas. Os últimos encaixes ocorreram em 1.218, 3.592 e 4.978. A primeira entrada útil voltou em 1.221, 3.595 e 4.981. A comparação confirmou as nove falas da fita, inclusive as antes perdidas em 3.596 e 4.982, e os 313 eventos na mesma ordem. O teste de regressão cobre todos os instantes de atração e conexão.
+- No ensaio neutro, Junior atingiu Bones em 1.101, 2.493, 3.885 e 5.277. O repouso da coluna e da pelve interrompe o contador de atração quando a peça tomba após 17 atualizações paradas e volta a tocar o piso. Esse segundo contato explicou o desvio de um quadro nos encaixes 2.599 a 2.601. As três recuperações terminaram em 1.218, 2.609 e 4.000. O Ymir chamou `EndLevel(1)` em 5.277. O evento de saída `0x19` ocorre em 5.278 no Ymir e em 5.277 no port. A sonda verificou 18 conexões nesta fita, além das 18 da fita `l2`. Uma verificação offline do grafo percorreu as 720 permutações com todas as peças no raio de encaixe e chegou à configuração completa em todas. [Ensaio neutro](F:/MrBonesAudioQA/55ed366-vortex-laff/check-neutral.txt) · [Grafo de encaixes](F:/MrBonesAudioQA/55ed366-vortex-laff/graph.py)
+- A posição de lançamento, o repouso local de cada peça e a deflexão junto à parede foram calibrados pela primeira queda. O movimento intermediário e o desenho dos fragmentos permanecem aproximados. A fita longa ainda diverge em 62 valores intermediários do gerador e em 10 posições X de tela. [Traço de peças](F:/MrBonesAudioQA/55ed366-vortex-laff/scatter/pieces.csv) · [Resultado da comparação corporal](F:/MrBonesAudioQA/55ed366-vortex-laff/check-scatter.txt)
+
+### Imagens e evidências
+
+Foram comparados os 320 × 224 pixels RGB a cada 120 atualizações nas duas vitórias. O valor agregado inclui o fundo. Em VORTEX, 97,026% dos pixels coincidiram em 22 pares, com 1.540 a 3.536 diferenças por quadro. Em LAFF, 89,803% coincidiram em 49 pares, com 6.012 a 10.283 diferenças. A inspeção mostra desvios nas peças em voo, na pose e cor de Bones, nos espectadores, em Junior e no ponteiro. Os testes conferem amostras RGB da caveira, do vidro e da luz. A prancha adicional de LAFF mostra, em particular, a rotação divergente dos fragmentos nos quadros 1.200, 2.520 e 3.960. Nenhum desses resultados equivale à igualdade do quadro completo.
+
+- [Comparação das sete fitas](F:/MrBonesAudioQA/55ed366-vortex-laff/report.csv) · [Hashes das fitas e das sondas](F:/MrBonesAudioQA/55ed366-vortex-laff/ref-hashes.txt) · [Comparador local](F:/MrBonesAudioQA/55ed366-vortex-laff/verify-traces.py)
+- [Prancha VORTEX](F:/MrBonesAudioQA/55ed366-vortex-laff/va3-compare.png) · [RGB por quadro](F:/MrBonesAudioQA/55ed366-vortex-laff/va3-rgb.csv) · [Eventos Ymir](F:/MrBonesAudioQA/55ed366-vortex-laff/va3/calls.csv)
+- [Dano e recuperação em LAFF](F:/MrBonesAudioQA/55ed366-vortex-laff/laff-neutral-compare.png) · [Comparação da oitava fita](F:/MrBonesAudioQA/55ed366-vortex-laff/check-neutral.py)
+- [Prancha LAFF](F:/MrBonesAudioQA/55ed366-vortex-laff/la-compare.png) · [RGB por quadro](F:/MrBonesAudioQA/55ed366-vortex-laff/la-rgb.csv) · [Eventos Ymir](F:/MrBonesAudioQA/55ed366-vortex-laff/lfinal/calls.csv)
+
+### Reprodução local das comparações
+
+Os arquivos de QA ficam na máquina de validação. Os links locais servem para a conferência pelo gestor. Para refazer uma captura a partir do mesmo estado, executar no diretório do repositório com o ambiente de compilação já configurado e as duas mídias disponíveis. O trecho abaixo usa a sonda já vinculada à estática avaliada e pastas novas para preservar as medições publicadas. Para testar uma nova compilação, religar a sonda com `compile-probe.cmd` e registrar seu novo hash.
+
+```powershell
+$env:MB_MUTE = '1'
+$q = 'F:/MrBonesAudioQA/55ed366-vortex-laff'
+$case = 'repeat-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+Push-Location
+& "$q/replay6.ps1" 17 "$case-vortex" "$q/va3.csv"
+& "$q/native.ps1" 17 "$case-port-vortex" "$q/va3.csv"
+& "$q/replay6.ps1" 26 "$case-laff" "$q/la.csv"
+& "$q/native.ps1" 26 "$case-port-laff" "$q/la.csv"
+& "$q/replay6.ps1" 26 "$case-junior" "$q/l2-actual.csv"
+& "$q/native.ps1" 26 "$case-port-junior" "$q/l2-actual.csv"
+& "$q/replay6.ps1" 26 "$case-neutral" "$q/l-neutral.csv"
+& "$q/native.ps1" 26 "$case-port-neutral" "$q/l-neutral.csv"
+Pop-Location
+```
+
+Conferir `states.csv` e `native-states.csv` pela coluna de atualização, descontando o estado inicial de índice zero no Ymir. Para as chamadas, subtrair a origem da fase do campo `frame` em `calls.csv`. Os scripts de conferência locais listados acima usam os nomes das pastas da rodada publicada. Para comparar uma nova rodada, apontar os leitores para as respectivas pastas de repetição.
+
+### Compilação e testes
+
+```powershell
+$env:MB_MUTE = '1'
+cmake --build build --parallel 8
+cmake --build build-static --parallel 8
+ctest --test-dir build --parallel 4 -E '^test_movie_audio$' --output-on-failure
+ctest --test-dir build-static --parallel 4 -E '^test_movie_audio$' --output-on-failure
+ctest --test-dir build-static -R '^test_static_imports$' --output-on-failure
+dumpbin /headers /dependents build-static/mrbones.exe
+Get-FileHash build-static/mrbones.exe -Algorithm SHA256
+pwsh -NoProfile -File tests/e2e/run_e2e_suite.ps1 -Tier All -BuildDir build-static -FeatureFilter '^(F8|F10)$'
+pwsh -NoProfile -File tests/e2e/run_e2e_suite.ps1 -Tier All -BuildDir build -FeatureFilter '^(F8|F10)$'
+```
+
+A compilação usou o ambiente x64 do Visual Studio e as dependências já configuradas. Os dois compiladores terminaram sem avisos. Todas as execuções de `mrbones.exe` usaram `--mute`. O Ymir e os dados dos jogos ficam fora do produto e do commit.
+
+A Release x64 MSVC /MT passou em 60/60 testes em 102,59 s, incluindo a campanha completa. O teste isolado de imports passou 1/1. O `dumpbin` identificou máquina 8664, diretório de importação atrasada vazio e somente `KERNEL32.dll`, `USER32.dll`, `GDI32.dll`, `WINMM.dll` e `bcrypt.dll`.
+
+SHA-256 de `build-static/mrbones.exe` — `a97200f621c4a41a97fb81cec54c6a49e740948daab7a9975c180a8bd007572e`.
+
+[Build Release](F:/MrBonesAudioQA/55ed366-vortex-laff/build-static.log) · [CTest Release](F:/MrBonesAudioQA/55ed366-vortex-laff/ctest-build-static.log) · [E2E Release](F:/MrBonesAudioQA/55ed366-vortex-laff/e2e-build-static.json) · [Imports x64](F:/MrBonesAudioQA/55ed366-vortex-laff/release-dumpbin.txt)
+
+O Debug Clang passou em 58/58 testes em 252,39 s, incluindo a campanha completa. O filtro de exclusão nas duas suítes foi apenas `^test_movie_audio$`. Os casos E2E de F8 e F10 passaram em ambas as builds, 20/20 na Release em 89,078 s e 20/20 no Debug em 236,554 s. Esse recorte dos testes de ponta a ponta abrange VORTEX e LAFF.
+
+[Build Debug](F:/MrBonesAudioQA/55ed366-vortex-laff/build.log) · [CTest Debug](F:/MrBonesAudioQA/55ed366-vortex-laff/ctest-build.log) · [E2E Debug](F:/MrBonesAudioQA/55ed366-vortex-laff/e2e-build.json) · [Teste isolado dos imports](F:/MrBonesAudioQA/55ed366-vortex-laff/static-imports.txt)
+
+As vitórias, a derrota neutra de LAFF e os objetivos de recomposição e sequência foram confirmados nas rotas descritas. A homologação quadro a quadro permanece parcial pelos desvios visuais e de temporização registrados acima.
